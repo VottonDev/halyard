@@ -10,9 +10,7 @@ node -e 'const [major, minor] = process.versions.node.split(".").map(Number);
         console.error("Node 22.15 or newer is required to build and test Halyard.");
         process.exit(1);
     }'
-if [ ! -f proton-sdk/client/js/package.json ]; then
-    git submodule update --init proton-sdk
-fi
+./scripts/ensure-pinned-sdk.sh
 ./scripts/build-proton-sdk.sh
 cd daemon
 bun install --frozen-lockfile

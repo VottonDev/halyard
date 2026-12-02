@@ -30,6 +30,8 @@ jobs:
           bun-version: 1.3.11
       - name: Build SDK and daemon with Bun's crypto patch
         run: ./packaging/build.sh
+      - name: Verify a stale SDK submodule is corrected
+        run: python3 packaging/tests/pinned_sdk.py
       - name: Validate the daemon before releasing
         working-directory: daemon
         run: |

@@ -31,23 +31,13 @@ fi
 
 # ------------------------------------------------------------ proton sdk
 # The daemon builds against Proton's Drive SDK, pinned as a git submodule at
-# proton-sdk/. Fetch it if this checkout skipped --recurse-submodules, and build
-# it once so the daemon has dist/ to bundle.
+# proton-sdk/. Check the revision even when the files are already present:
+# an older checkout may have left the submodule at a different release.
 command -v bun >/dev/null || die "bun is required to install dependencies (the Proton crypto package needs a patch that only bun applies)"
 
-SDK_DIR="$REPO_ROOT/proton-sdk/client/js"
-if [ ! -f "$SDK_DIR/package.json" ]; then
-    if [ -f "$REPO_ROOT/.gitmodules" ] && command -v git >/dev/null; then
-        say "Fetching the Proton SDK submodule"
-        (cd "$REPO_ROOT" && git submodule update --init proton-sdk)
-    else
-        die "the proton-sdk submodule is missing — clone with --recurse-submodules, or run 'git submodule update --init'"
-    fi
-fi
-if [ ! -f "$SDK_DIR/dist/index.js" ]; then
-    say "Building the Proton SDK"
-    "$REPO_ROOT/scripts/build-proton-sdk.sh"
-fi
+"$REPO_ROOT/scripts/ensure-pinned-sdk.sh"
+say "Building the pinned Proton SDK"
+"$REPO_ROOT/scripts/build-proton-sdk.sh"
 
 # ---------------------------------------------------------------- build
 say "Building the daemon"
