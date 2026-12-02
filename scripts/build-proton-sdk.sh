@@ -18,8 +18,10 @@ elif [ "$#" -ne 0 ]; then
 fi
 
 cd "$SDK_DIR"
-# Do not create or update the upstream lockfile: Halyard's crypto override
-# must leave the submodule untouched, including on releases without a lockfile.
+# The SDK's committed lockfile pins tarball URLs on pkg.protontech.ch, which
+# is unreachable outside Proton. Remove it so Bun resolves from public npm.
+# --no-save keeps Bun from writing a replacement lockfile.
+rm -f -- "$SDK_DIR/bun.lock"
 bun install --no-save
 
 CRYPTO_VERSION="$(
