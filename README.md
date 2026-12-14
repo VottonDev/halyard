@@ -1,9 +1,7 @@
 # Halyard
 
-Two-way folder sync for Proton Drive on GNOME.
-
-Sync local folders with Proton Drive, browse your photo library, and manage
-transfers from a native GTK4 and libadwaita app.
+Use Proton Drive in GNOME Files. Sync folders for offline access, browse
+your photo library and manage transfers from Halyard.
 
 > **This is a third-party application not officially supported by Proton.**
 > It is not affiliated with, endorsed by, or produced by Proton AG. It is built
@@ -13,6 +11,8 @@ transfers from a native GTK4 and libadwaita app.
 
 ## Features
 
+- **Writable mount** — open My Files in GNOME Files at `~/Halyard Drive`.
+  Browse on demand, edit files, move folders and send items to Drive Trash.
 - **Two-way sync:** pair local and Proton Drive folders to sync additions,
   edits and deletions. Add multiple pairs and exclude files or folders by pattern.
 - **Conflict handling:** keeps both versions when a file is edited on both
@@ -70,15 +70,28 @@ for your user without administrator access.
 
 ## Usage
 
-1. Open Halyard and sign in through your browser.
-2. Select **+** to pair a local folder with a folder in Proton Drive.
-3. Sync starts automatically. Check **Activity** for transfers and select
+Open Halyard. Sign in through your browser.
+
+### Work online in GNOME Files
+
+1. Open **Folders**.
+2. Select **Mount**.
+3. Select **Open** to browse `~/Halyard Drive`.
+
+The mount requires FUSE 3, pyfuse3 and Trio. Changes go directly to Drive,
+even when you pause folder sync. See [Mounting My Files](docs/user-guide.md#mounting-my-files)
+for setup and recovery instructions.
+
+### Keep folders available offline
+
+1. Select **+** to pair a local folder with a folder in Proton Drive.
+2. Sync starts automatically. Check **Activity** for transfers and select
    **Conflicts** from the app menu to review conflicting changes.
 
-Halyard only syncs paired folders. Deletions sync too: if the other copy is
-unchanged, it is deleted, with the remote copy recoverable from Proton's Trash.
-If the other copy has been edited, Halyard keeps the edit. Open **Trash** from
-the app menu and select **Restore** to recover deleted items.
+Halyard syncs deletions between paired folders. If the other copy changed,
+Halyard keeps the edit. Otherwise, Halyard deletes the unchanged copy.
+To recover a deleted item, open **Trash** from the app menu.
+Select the item. Select **Restore**.
 
 Closing the window leaves sync running. To stop it, select **Stop service** in
 Preferences or run `systemctl --user stop halyard-daemon`.
@@ -90,8 +103,8 @@ resolution, troubleshooting and uninstall instructions.
 
 - Linux and GNOME only. One account at a time.
 - No resumable transfers. Interrupted uploads restart.
-- Symlinks are skipped
-- Shared-with-me sync requires editing access
+- Halyard skips symbolic links.
+- Shared folder sync requires permission to edit the folder.
 
 ## Development
 
@@ -112,6 +125,9 @@ node scripts/build.mjs
 
 The daemon runs from `dist/`, so rebuild it after changing `daemon/src/`.
 For UI work, run `./run-dev.sh` from `ui/` to start the app with a mock daemon.
+The [mount test](ui/README.md#test-the-mount) uses a real FUSE mount and a
+mock daemon. It requires a graphical session, pyfuse3, Trio and access to
+`/dev/fuse`.
 
 Read [AGENTS.md](AGENTS.md) for build constraints and sync invariants. Live test
 scripts (`daemon/scripts/live-test*.mjs`) write to the connected Proton Drive

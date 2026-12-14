@@ -18,8 +18,9 @@ daemon over the session bus. Both processes follow the contract in
 - PyGObject
 - A session D-Bus
 
-No Python packages need installing. Everything comes from the system GObject
-introspection bindings.
+The optional mount also needs FUSE 3, pyfuse3 and Trio.
+The desktop starts the helper in its own mount namespace.
+The daemon handles all Drive operations.
 
 ## Running it
 
@@ -57,7 +58,7 @@ python3 -m halyard.main
 
 > A real daemon connects to a live Proton Drive account.
 > Methods such as `AddPair`, `RemovePair`, `SyncNow`, `CreateRemoteFolder`,
-> `ResolveConflict`, `BeginLogin` and `Logout` can change configuration, credentials or Drive data.
+> `MountOperation`, `ResolveConflict`, `BeginLogin` and `Logout` can change configuration, credentials or Drive data.
 > Use the mock for mutation tests. The mock refuses to claim the production bus name.
 
 ### Running the UI on its own
@@ -79,6 +80,8 @@ halyard/
   window.py         main window, header bar, navigation, global state
   login_view.py     signed-out screen and the browser sign-in hand-off
   pairs_view.py     folder pair list, per-row status and actions
+  mount_row.py      Mount, Open and Unmount controls
+  mount.py          FUSE helper for My Files
   photos_view.py    lazy gallery, albums, previews and upload/download dialogs
   photo_transfers_view.py background photo transfer progress and controls
   pair_dialog.py    add/edit a pair; lazy Proton Drive folder browser
@@ -93,7 +96,7 @@ run-dev.sh          mock daemon + UI, in one command
 
 ## Design notes
 
-Every D-Bus call is asynchronous. Nothing blocks the main loop. The mock takes
+The GTK client calls D-Bus asynchronously. The FUSE helper uses a worker thread. The mock takes
 about 750 ms to return folder listings so a synchronous call freezes the window
 long enough to notice.
 
@@ -104,7 +107,7 @@ installed, Halyard adds a tray icon. Otherwise status stays in the window and
 in notifications.
 
 Notifications go through `Gio.Application.send_notification`, so there is
-no libnotify dependency. For the desktop to display them, the shipped
+no libnotify dependency. For the desktop to show them, the shipped
 `data/io.github.votton.Halyard.desktop` must be installed somewhere in
 `XDG_DATA_DIRS` with a name matching the application ID.
 
@@ -156,9 +159,22 @@ Run the offline update-check tests without starting the UI or daemon:
 PYTHONPATH=. python3 -m unittest discover -s tests -p 'test_update_check.py'
 ```
 
+## Test the mount
+
+Run this test from the repository root in a graphical session.
+It requires access to `/dev/fuse`. The test uses a temporary home folder
+and a mock daemon on a private session bus. It does not contact Proton.
+
+```sh
+dbus-run-session -- python3 ui/tests/integration_mount.py
+```
+
+The test uses the GTK controls to mount and unmount **My Files**.
+It checks edits, moves, file replacement and recovery after sign-out.
+
 ## Conflict choices
 
-From the repository root, run the GTK conflict checks on a usable display.
+From the repository root, run the GTK conflict checks in a graphical session.
 They check the controls for separate versions and deletion conflicts without
 starting a daemon or using a Proton account:
 
@@ -174,8 +190,8 @@ transfers alongside folder sync history. For mock development use
 `dbus-run-session -- ./run-dev.sh --logged-in`.
 Add `--no-photos` or `--offline` to test empty and error states.
 
-Run the GTK Photos integration checks from the repository root on a usable
-GTK display. Video checks require GTK's media backend with WebM/VP8 support:
+Run the GTK Photos integration checks from the repository root in a graphical
+session. Video checks require GTK's media backend with WebM/VP8 support:
 
 ```sh
 dbus-run-session -- python3 ui/tests/integration_photos_mock.py

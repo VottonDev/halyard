@@ -2,6 +2,79 @@
 
 [Back to the README](../README.md)
 
+## Mounting My Files
+
+Use the mount to edit files online. Use a [sync pair](#folder-sync) to
+keep a local copy for offline use. Pausing folder sync leaves the mount writable.
+
+### Check the requirements
+
+- The mount needs FUSE 3, pyfuse3 and Trio. Your desktop session must have
+  access to `/dev/fuse`. Halyard runs the helper as your user.
+- On Arch Linux, the Halyard package requires `python-pyfuse3`.
+- On Debian and Ubuntu, check for `fuse3`, `python3-pyfuse3` and
+  `python3-trio` if you disabled recommended packages.
+- Halyard creates `~/Halyard Drive` if necessary. If the folder exists,
+  you must own it. It must be empty. A sync pair cannot include this folder
+  or use a folder inside it.
+
+### Open My Files
+
+1. In Halyard, open **Folders**.
+2. Select **Mount**.
+3. Select **Open**. GNOME Files opens `~/Halyard Drive`.
+
+You can also open this path in other applications. The mount shows files
+and folders in **My Files**. It excludes **Shared with me**, **Photos**,
+symbolic links and online documents without a downloadable revision.
+
+Halyard lists each folder when you open it. It can reuse the list for
+30 seconds. If a change from another device does not appear, open the
+folder again after 30 seconds.
+
+Halyard downloads the entire file and checks its integrity before you edit it.
+Keep enough local space for all open files. Thumbnail previews can also open
+files. Halyard uploads your changes when your application saves or closes
+the file. Large transfers can take time.
+
+You can create, edit, rename, move and delete items in GNOME Files.
+Halyard moves items within the mount without transferring the file contents.
+If you delete an item, Halyard sends it to Drive Trash.
+Use **Trash** in Halyard to restore it.
+
+### Unmount My Files
+
+1. Save your changes.
+2. Close all files in the mount.
+3. On **Folders**, select **Unmount**.
+
+Halyard cannot unmount **My Files** while an application has a file open.
+Unmount **My Files** before you quit Halyard.
+If the tray keeps Halyard open, hiding the window leaves the mount active.
+Signing out or stopping the sync service ends the mount.
+
+### Recover a failed save
+
+Halyard checks the revision on Drive before it uploads changes.
+If another device changed the revision, Halyard rejects the save.
+An upload can also fail if you lose your internet connection.
+
+1. If the editor still contains your changes, save a copy outside the mount.
+2. Otherwise, open `~/.local/share/halyard/.halyard/mount/`.
+   If you set `XDG_DATA_HOME`, use `$XDG_DATA_HOME/halyard/.halyard/mount/`.
+3. Check folders that end in `.recovered` for the original filename.
+   A crash can leave files with generated names in the parent folder.
+4. Copy your edits to a safe location before you try again.
+
+Halyard stores local working copies as plaintext. Only your user has access
+to these files by default. Halyard deletes each clean copy when the last
+application closes it.
+
+Some editors replace the original file with a new file during a save.
+Drive handles this in several steps. If the operation stops before it
+finishes, check for a hidden `.halyard-save-…` file beside the original.
+Check Drive Trash before you try again.
+
 ## Folder sync
 
 Select the + button to add a folder pair. Choose a folder on this computer.
@@ -18,7 +91,7 @@ places, or were edited in one place and deleted in the other.
 For files edited in both places, Halyard keeps both versions under different
 names. Select **Use this computer’s version** to replace the file at the
 original path with your preserved version.
-Select **Use Proton Drive’s version** to remove the preserved local copy.
+Select **Use Proton Drive’s version** to delete the preserved local copy.
 Select **Keep both** to leave both files and clear the entry.
 
 If a file was edited in one place and deleted in the other, Halyard keeps the
@@ -59,8 +132,8 @@ Use `git` rather than Halyard to sync repositories.
 |---|---|
 | Same file edited in both places | Keeps both. The remote version keeps the original name. The local version gets a name such as `file (conflict 2026-07-19).ext`. |
 | File deleted on one side and unchanged on the other | Applies the deletion. The remote copy remains recoverable from Proton's Trash. |
-| File deleted on one side and edited on the other | Keeps the edit. The file is restored or re-uploaded. |
-| File renamed or moved | Detected as a move, so nothing is re-transferred. A renamed 4 GB file costs one API call, not 4 GB. |
+| File deleted on one side and edited on the other | Restores or uploads the edited file. |
+| File renamed or moved | Detects the move without transferring the file contents again. |
 
 When the safe answer is unclear, Halyard keeps both copies.
 
@@ -114,11 +187,11 @@ last state shared by both sides.
 
 ## Uninstall
 
-Stop syncing in Preferences before uninstalling Halyard.
+Unmount **My Files** first. Stop syncing in Preferences before you uninstall Halyard.
 
 ### Uninstall a distribution package
 
-Remove the package with your package manager:
+Use the command for your distribution.
 
 ```bash
 # Debian/Ubuntu
@@ -145,9 +218,9 @@ Your synced files, saved sync state and credentials stay in place.
 
 ### Optional: delete saved data
 
-After uninstalling, use this command only if you also want to delete Halyard's
-sync state, cache and logs. Deleting sync state removes Halyard's record of
-previously synced files. A later installation cannot resume from that state.
+This command deletes sync state, cache, logs and **all working copies from the mount**.
+First, [recover any unsaved changes](#recover-a-failed-save).
+If you delete the sync state, a later installation cannot resume from that state.
 
 ```bash
 rm -rf ~/.local/share/halyard ~/.cache/halyard ~/.local/state/halyard
@@ -156,6 +229,6 @@ rm -rf ~/.local/share/halyard ~/.cache/halyard ~/.local/state/halyard
 Your synced files stay in place. These paths assume the default XDG directories.
 If you changed them, use the corresponding `halyard` directories there instead.
 
-To delete the stored session, remove the keyring entry "Halyard — Proton Drive
-session" in Passwords and Keys.
+To delete the stored session, open Passwords and Keys.
+Delete the keyring entry "Halyard — Proton Drive session".
 
