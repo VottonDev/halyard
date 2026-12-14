@@ -10,6 +10,7 @@ from halyard.update_check import StartupUpdateCheck, fetch_newer_version
 class UpdateCheckTests(unittest.TestCase):
     def response(self, value):
         response = MagicMock()
+        response.__enter__.return_value.geturl.return_value = "https://api.github.com/releases/latest"
         response.__enter__.return_value.read.return_value = value
         return response
 
@@ -22,14 +23,16 @@ class UpdateCheckTests(unittest.TestCase):
             with self.subTest(published=published), patch(
                 "halyard.update_check.urlopen",
                 return_value=self.response(json.dumps({
-                    "name": "halyard-daemon", "version": published,
+                    "tag_name": f"v{published}", "draft": False, "prerelease": False,
                 }).encode()),
             ) as opened:
                 self.assertEqual(fetch_newer_version("0.1.5"), expected)
                 self.assertEqual(opened.call_args.kwargs["timeout"], 5)
 
     def test_bad_responses_are_quiet(self):
-        for payload in [b"not json", b"[]", b"null", b"\xff", b"x" * 65537,
+        for payload in [b'{"tag_name":"v9.0.0","draft":true,"prerelease":false}',
+                        b'{"tag_name":"v9.0.0","draft":false,"prerelease":true}',
+                        b"not json", b"[]", b"null", b"\xff", b"x" * 65537,
                         b'{"name":"other", "version":"9.0.0"}']:
             with self.subTest(payload=payload[:40]), patch(
                 "halyard.update_check.urlopen", return_value=self.response(payload)
@@ -37,6 +40,8 @@ class UpdateCheckTests(unittest.TestCase):
                 self.assertIsNone(fetch_newer_version("0.1.5"))
         with patch("halyard.update_check.urlopen", side_effect=TimeoutError):
             self.assertIsNone(fetch_newer_version("0.1.5"))
+            with self.assertRaises(TimeoutError):
+                fetch_newer_version("0.1.5", quiet=False)
 
     def test_once_async_main_loop_delivery_and_shutdown(self):
         entered, release, dispatched = (threading.Event() for _ in range(3))

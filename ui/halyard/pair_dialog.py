@@ -270,7 +270,7 @@ class PairDialog(Adw.Dialog):
         self._suggestion_rows: list[Adw.ActionRow] = []
 
         editing = pair is not None
-        self.set_title("Edit folder pair" if editing else "Add folder pair")
+        self.set_title("Edit synced folder" if editing else "Sync a folder")
         self.set_content_width(500)
         self.set_content_height(640)
 
@@ -283,7 +283,7 @@ class PairDialog(Adw.Dialog):
 
     def _build_root_page(self, editing: bool) -> Adw.NavigationPage:
         page = Adw.NavigationPage(
-            title="Edit folder pair" if editing else "Add folder pair"
+            title="Edit synced folder" if editing else "Sync a folder"
         )
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar(show_end_title_buttons=False,
@@ -360,7 +360,7 @@ class PairDialog(Adw.Dialog):
         note_group = Adw.PreferencesGroup()
         note = Gtk.Label(
             label=("Files already in both folders are merged, not replaced. "
-                   "Nothing is deleted when a pair is set up."),
+                   "Halyard keeps the files in both folders."),
             wrap=True,
             xalign=0.0,
         )
@@ -642,7 +642,7 @@ class PairDialog(Adw.Dialog):
         dialog = Adw.AlertDialog(
             heading="New folder in Proton Drive",
             body="Create a folder at the top of My Files and sync with it. "
-                 "It is created when you add the pair.",
+                 "Halyard creates it when you start syncing.",
         )
         entry = Adw.EntryRow(title="Folder name")
         entry.set_text(default)

@@ -32,8 +32,15 @@ app's Preferences.
 
 The UI requires GTK **4.10+** and libadwaita **1.6+**. The daemon requires
 system Node **22.13+**, including `node:sqlite` without a command-line flag.
-The package declares these versions so apt/pacman resolves them automatically
-and rejects an installation whose repositories cannot provide them.
+The package manager checks these versions before installation.
+
+The [writable mount](../docs/user-guide.md#mounting-my-files) also requires
+FUSE 3, pyfuse3 and Trio. The Arch packages depend on `python-pyfuse3`.
+The Debian package recommends `fuse3`, `python3-pyfuse3` and `python3-trio`.
+The Arch packages require `nautilus-python` and `libcloudproviders` for GNOME Files.
+The Debian package recommends `python3-nautilus` and `gir1.2-cloudproviders-0.3`.
+The manual installer adds a **Scripts** shortcut when Python cannot load the Nautilus 4 API.
+Users who omit these packages can still sync folders.
 
 | Distribution | Standard repositories |
 | --- | --- |

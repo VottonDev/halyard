@@ -84,6 +84,25 @@ if [ -d "$UI_DIR" ]; then
     say "Installing the user interface"
     mkdir -p "$LIBEXEC_DIR/ui"
     cp -r "$UI_DIR/halyard" "$LIBEXEC_DIR/ui/"
+    glib-compile-schemas "$LIBEXEC_DIR/ui/halyard/data"
+    install -Dm644 "$REPO_ROOT/packaging/halyard-availability.py" \
+        "$DATA_HOME/nautilus-python/extensions/halyard-availability.py"
+    install -Dm644 -t "$DATA_HOME/icons/hicolor/scalable/emblems" \
+        "$UI_DIR"/halyard/data/icons/hicolor/scalable/emblems/*.svg
+    if ! compgen -G '/usr/lib*/nautilus/extensions-4/libnautilus-python.so' >/dev/null &&
+       ! compgen -G '/usr/lib/*/nautilus/extensions-4/libnautilus-python.so' >/dev/null; then
+        for action in "Always Keep on This Device" "Free Up Space" "Offline Settings"; do
+            install -Dm755 "$REPO_ROOT/packaging/nautilus-offline" \
+                "$DATA_HOME/nautilus/scripts/Halyard/$action"
+        done
+    else
+        for action in "Always Keep on This Device" "Free Up Space" "Offline Settings"; do
+            script="$DATA_HOME/nautilus/scripts/Halyard/$action"
+            if cmp -s "$script" "$REPO_ROOT/packaging/nautilus-offline"; then
+                rm "$script"
+            fi
+        done
+    fi
     # Installed UIs receive their version from the same manifest as the daemon.
     node -e 'const fs = require("node:fs"); const pkg = require(process.argv[1]);
         fs.writeFileSync(process.argv[2], JSON.stringify({version: pkg.version}) + "\n");' \
@@ -92,6 +111,7 @@ if [ -d "$UI_DIR" ]; then
     mkdir -p "$HOME/.local/bin"
     cat > "$HOME/.local/bin/halyard" <<EOF
 #!/usr/bin/env bash
+export GSETTINGS_SCHEMA_DIR="$LIBEXEC_DIR/ui/halyard/data"
 exec python3 -m halyard "\$@"
 EOF
     chmod +x "$HOME/.local/bin/halyard"

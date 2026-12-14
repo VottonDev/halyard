@@ -13,6 +13,12 @@ import type { NodeKind, Pair, RemoteItem } from './types.js';
 
 const logger = getLogger('remote');
 
+function checkName(name: string): void {
+    if (!name || name === '.' || name === '..' || /[\/\0]/.test(name)) {
+        throw new Error('Drive returned an invalid file name. Sync stopped to protect local files.');
+    }
+}
+
 /** Nodes whose name failed to decrypt cannot be placed in a path; skip them. */
 function nodeName(node: NodeEntity): string | null {
     return node.name.ok ? node.name.value : null;
@@ -47,6 +53,7 @@ function toRemoteNode(node: NodeEntity): RemoteNodeInput | null {
         return null;
     }
 
+    checkName(name);
     const revision = node.activeRevision;
 
     return {
@@ -164,6 +171,7 @@ export class RemoteTree {
         const paths = new Map<string, string>([[this.pair.remoteUid, '']]);
         const walk = (parentUid: string, prefix: string): void => {
             for (const row of byParent.get(parentUid) ?? []) {
+                checkName(row.name);
                 const relative = prefix ? `${prefix}/${row.name}` : row.name;
                 if (row.type === 'folder') {
                     paths.set(row.uid, relative);
@@ -533,6 +541,7 @@ export class RemoteTree {
         const result = new Map<string, RemoteItem>();
         const walk = (parentUid: string, prefix: string): void => {
             for (const row of byParent.get(parentUid) ?? []) {
+                checkName(row.name);
                 const relative = prefix ? `${prefix}/${row.name}` : row.name;
                 result.set(relative, {
                     path: relative,

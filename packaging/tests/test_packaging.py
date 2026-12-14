@@ -240,7 +240,7 @@ class PackageTests(unittest.TestCase):
                 path.write_text("fixture")
             (source / "daemon/package.json").write_text('{"version":"7.8.9"}')
             (source / "ui/halyard/__init__.py").write_text((ROOT / "ui/halyard/__init__.py").read_text())
-            for name in ("halyard-daemon.service.in", "io.github.votton.Halyard.Daemon.service.in"):
+            for name in ("halyard-daemon.service.in", "io.github.votton.Halyard.Daemon.service.in", "halyard-availability.py"):
                 path = source / "packaging" / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text((ROOT / "packaging" / name).read_text())
@@ -249,6 +249,7 @@ class PackageTests(unittest.TestCase):
                 binary_destination = Path(temporary) / "bin-stage"
                 stage.stage(binary_destination, "halyard-bin")
             for pkgname, installed in (("halyard", destination), ("halyard-bin", binary_destination)):
+                self.assertTrue((installed / "usr/share/nautilus-python/extensions/halyard-availability.py").is_file())
                 licence = installed / f"usr/share/licenses/{pkgname}/bundled/daemon/node_modules/example/LICENSE"
                 self.assertEqual(licence.read_text(), "fixture")
                 self.assertEqual((installed / f"usr/share/licenses/{pkgname}/LICENSE").read_text(), "fixture")

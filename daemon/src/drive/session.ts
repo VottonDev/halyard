@@ -221,6 +221,19 @@ export class DriveSession {
         return this.client;
     }
 
+    /** The SDK metadata store is encrypted and cleared at sign-out. */
+    async mountMetadata<T>(key: string, value?: T): Promise<T | undefined> {
+        this.getClient();
+        const cache = this.caches!.entitiesCache;
+        const id = `halyard-mount:${this.credentials.uid}:${key}`;
+        if (value !== undefined) {
+            await cache.setEntity(id, JSON.stringify(value));
+            return value;
+        }
+        try { return JSON.parse(await cache.getEntity(id)) as T; }
+        catch { return undefined; }
+    }
+
     /** Targeted SDK metadata refresh; crypto material and sync state are kept. */
     async refreshNodes(uids: string[]): Promise<void> {
         this.getClient();

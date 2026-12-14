@@ -74,7 +74,10 @@ function localChange(base: BaseEntry | undefined, local: LocalItem | undefined, 
         return 'unchanged';
     }
     if (local.mtime === base.localMtime && local.size === base.localSize) {
-        return 'unchanged';
+        // Releasing an offline copy verifies its bytes even when the metadata
+        // matches. An editor can rewrite a file and restore the old timestamp.
+        return local.hash && base.localHash && local.hash.toLowerCase() !== base.localHash.toLowerCase()
+            ? 'modified' : 'unchanged';
     }
     // mtime or size moved. Size alone is conclusive; otherwise fall back to the
     // hash, because touching a file or restoring it from backup changes mtime

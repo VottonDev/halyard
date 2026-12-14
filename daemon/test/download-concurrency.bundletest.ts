@@ -252,3 +252,17 @@ test('duplicate download paths are serial barriers, preserving the second versio
         assert.equal(f.db.getBase(f.pair.id).get(first.path)!.remoteUid, 'second-version');
     } finally { f.rig.finishAll(); await running; await f.close(); }
 });
+
+test('a pin download never replaces a file created during transfer', async () => {
+    const f = await fixture();
+    const running = f.executor.run(f.actions(1));
+    try {
+        await until(() => f.rig.pending.size === 1);
+        const target = path.join(f.pair.localPath, 'file-0.jpg');
+        await fsp.writeFile(target, 'new local content');
+        f.rig.finishAll();
+        assert.equal((await running).failed.length, 1);
+        assert.equal(await fsp.readFile(target, 'utf8'), 'new local content');
+        assert.equal(f.db.getBase(f.pair.id).size, 0);
+    } finally { f.rig.finishAll(); await running; await f.close(); }
+});

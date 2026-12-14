@@ -63,9 +63,6 @@ def _friendly_error(error: GLib.Error) -> str:
     """
     remote = Gio.dbus_error_get_remote_error(error)
     if remote:
-        # Strips the "org.example.Error: " prefix in place and reports whether
-        # it changed anything; it does not return the error.
-        Gio.dbus_error_strip_remote_error(error)
         if remote in (
             "org.freedesktop.DBus.Error.ServiceUnknown",
             "org.freedesktop.DBus.Error.NameHasNoOwner",
@@ -75,7 +72,10 @@ def _friendly_error(error: GLib.Error) -> str:
             return "The sync service stopped responding."
         if remote == "org.freedesktop.DBus.Error.TimedOut":
             return "The sync service took too long to respond."
-    return error.message or "The sync service reported an unknown error."
+    # PyGObject can keep the original Python message after GLib strips
+    # the remote prefix from its native GError.
+    message = error.message or "The sync service reported an unknown error."
+    return message.removeprefix(f"GDBus.Error:{remote}: ") if remote else message
 
 
 class DaemonClient(GObject.Object):

@@ -136,7 +136,7 @@ test('the D-Bus Trash boundary rejects malformed requests and blocks new work th
         async logout() { loggedIn = false; },
     };
     const downloads = { async stop() { await cleanup; stopped = true; } };
-    const iface = new HalyardInterface({ onSignedOut() {} } as never, session as never, () => {},
+    const iface = new HalyardInterface({ onSignedOut() {}, mount: { stop() {} } } as never, session as never, () => {},
         { reset() {} } as never, downloads as never, { async stop() {} } as never, { async stop() {} } as never, trash);
     const page = JSON.parse(await iface.ListTrash(JSON.stringify({ source: 'drive', requestId: 'ipc' })));
     assert.equal(page.items[0].name, 'notes.txt');
@@ -260,6 +260,11 @@ class OfflineDrive {
         this.nodeEvent(node, DriveEventType.NodeCreated);
         return node;
     }
+    async getFileRevisionDownloader(revision: string) {
+        const node = [...this.nodes.values()].find(item => item.activeRevision?.uid === revision);
+        assert.ok(node);
+        return this.getFileDownloader(node.uid);
+    }
     async getFileDownloader(uid: string) {
         this.downloads.push(uid);
         const content = this.contents.get(uid)!;
@@ -270,7 +275,7 @@ class OfflineDrive {
                     const writer = stream.getWriter();
                     await writer.write(content);
                     await writer.close();
-                    progress(content.length);
+                    progress?.(content.length);
                 })();
                 return { completion: () => completion, isDownloadCompleteWithSignatureIssues: () => false };
             },
@@ -305,9 +310,22 @@ class OfflineDrive {
         assert.ok(node.name.ok);
         return this.uploader(uid, node.parentUid!, node.name.value, metadata);
     }
+    async renameNode(uid: string, name: string) {
+        const node = { ...this.nodes.get(uid)!, name: { ok: true as const, value: name } };
+        this.nodes.set(uid, node);
+        return node;
+    }
+    async *moveNodes(uids: string[], parentUid: string) {
+        for (const uid of uids) {
+            this.nodes.set(uid, { ...this.nodes.get(uid)!, parentUid });
+            yield { uid, ok: true };
+        }
+    }
     async *trashNodes(uids: string[]) {
         for (const uid of uids) {
             this.trashed.push(uid);
+            const node = this.nodes.get(uid);
+            if (node) this.nodes.set(uid, { ...node, trashTime: new Date() });
             yield { uid, ok: true };
         }
     }
@@ -492,10 +510,10 @@ test('missing or unexpectedly empty shared-pair local roots never trash remote c
     }
 });
 
-async function waitUntil(predicate: () => boolean): Promise<void> {
-    const deadline = Date.now() + 2_000;
+async function waitUntil(predicate: () => boolean, timeout = 2_000): Promise<void> {
+    const deadline = Date.now() + timeout;
     while (!predicate()) {
-        assert.ok(Date.now() < deadline, 'offline first sync finished within two seconds');
+        assert.ok(Date.now() < deadline, 'offline sync finished before the timeout');
         await new Promise(resolve => setTimeout(resolve, 10));
     }
 }
@@ -922,4 +940,318 @@ test('failed remote trash retains child and ancestor base without blocking unrel
         assert.deepEqual(requested, ['child', 'other']);
         assert.deepEqual([...db.getBase(pair.id).keys()].sort(), ['folder', 'folder/file.txt']);
     });
+});
+
+test('mount reads on demand, verifies revisions before mutation, and keeps failed writes', async () => {
+    const { DriveMount } = await import('../src/drive/mount.js');
+    const drive = new OfflineDrive();
+    const client = drive.asClient();
+    const mount = new DriveMount({
+        getClient: () => client,
+        refreshNodes: async (uids: string[]) => uids.forEach(uid => drive.cache.delete(uid)),
+    } as unknown as DriveSession);
+    let token = '';
+    const call = async (op: string, args = {}, pairs: string[] = []) => {
+        const request = { op, token, uid: '', revision: '', stage: '', truncate: false, name: '', parent: 'own~root', ...args };
+        return JSON.parse(JSON.stringify(await mount.request(request, () => pairs)));
+    };
+    await assert.rejects(call('start', {}, [path.join(os.homedir(), 'Halyard Drive', 'sub')]), /overlap/);
+    token = (await call('start')).token;
+    drive.putFile('doc', 'notes', 'original', 1000, 'v1', 'own~root');
+    const { entries } = await call('list');
+    assert.equal(entries.length, 1);
+    assert.deepEqual(drive.downloads, []);
+    const item = entries[0];
+    const { stage, file } = await call('stage', item);
+    assert.equal(await fsp.readFile(file, 'utf8'), 'original');
+    assert.equal((await fsp.stat(file)).mode & 0o777, 0o600);
+    await fsp.writeFile(file, 'local');
+    const saved = await call('save', { ...item, stage });
+    assert.equal(drive.contents.get('doc')!.toString(), 'local');
+    assert.notEqual(saved.revision, 'v1');
+    drive.putFile('doc', 'notes', 'another device', 2000, 'v3', 'own~root');
+    await assert.rejects(call('save', { ...saved, stage }), /changed/);
+    await assert.rejects(call('trash', saved), /changed/);
+    assert.deepEqual(drive.trashed, []);
+    assert.equal(await fsp.readFile(file, 'utf8'), 'local');
+    await assert.rejects(call('save', { ...saved, stage: '../x' }), /changed/);
+    await assert.rejects(call('mkdir', { name: '../escape' }), /Invalid/);
+    const dir = await call('mkdir', { name: 'new' });
+    const empty = await call('stage', { truncate: true });
+    const created = await call('save', { stage: empty.stage, name: 'empty', parent: dir.uid });
+    await assert.rejects(call('trash', dir), /not empty/);
+    await call('trash', created);
+    assert.deepEqual(drive.trashed, [created.uid]);
+    await call('stop');
+    await assert.rejects(call('list'), /expired/);
+});
+
+test('mount replacement restores the original on failure and moves without transferring bytes', async () => {
+    const { DriveMount } = await import('../src/drive/mount.js');
+    const drive = new OfflineDrive();
+    const client = drive.asClient();
+    const mount = new DriveMount({
+        getClient: () => client,
+        refreshNodes: async (uids: string[]) => uids.forEach(uid => drive.cache.delete(uid)),
+    } as unknown as DriveSession);
+    const request = { token: '', uid: '', revision: '', stage: '', truncate: false, name: '', parent: 'own~root' };
+    const call = (op: string, args = {}) => mount.request({ ...request, op, ...args }, () => []);
+    const session = await call('start');
+    assert.ok(session.token);
+    request.token = session.token;
+    drive.nodes.set('folder', folder('folder', request.parent, 'folder'));
+    drive.putFile('draft', 'temp', 'new', 1000, 'draft-v1', request.parent);
+    drive.putFile('doc', 'notes', 'original', 1000, 'doc-v1', 'folder');
+    await call('list');
+    await call('list', { parent: 'folder' });
+    const rename = { uid: 'draft', revision: 'draft-v1', sourceParent: request.parent, sourceName: 'temp', parent: 'folder',
+        name: 'notes', target: 'doc', targetRevision: 'doc-v1' };
+    const original = drive.renameNode.bind(drive);
+    drive.renameNode = async (uid, name) => {
+        if (uid === 'draft') throw new Error('rename failed');
+        return original(uid, name);
+    };
+    await assert.rejects(call('rename', rename), /rename failed/);
+    assert.equal(drive.nodes.get('draft')?.parentUid, request.parent);
+    assert.deepEqual(drive.nodes.get('doc')?.name, { ok: true, value: 'notes' });
+    assert.deepEqual(drive.trashed, []);
+    drive.renameNode = original;
+    await call('rename', rename);
+    assert.equal(drive.nodes.get('draft')?.parentUid, 'folder');
+    assert.deepEqual(drive.nodes.get('draft')?.name, { ok: true, value: 'notes' });
+    assert.deepEqual(drive.trashed, ['doc']);
+    assert.deepEqual(drive.downloads, []);
+    assert.deepEqual(drive.uploads, []);
+    await assert.rejects(call('trash', { uid: 'draft', revision: 'draft-v1', name: 'temp' }), /changed/);
+    await assert.rejects(call('rename', rename), /changed/);
+    drive.trashNodes = async function* (uids) { yield { uid: uids[0], ok: true }; };
+    await assert.rejects(call('trash', { uid: 'draft', revision: 'draft-v1', parent: 'folder', name: 'notes' }), /confirm/);
+    await mount.stop();
+});
+
+test('sign-out cancels an in-flight mount start even if the client object survives', async () => {
+    const { DriveMount } = await import('../src/drive/mount.js');
+    const drive = new OfflineDrive();
+    const client = drive.asClient();
+    const mount = new DriveMount({ getClient: () => client } as DriveSession);
+    const request = { op: 'start', token: '', uid: '', revision: '', stage: '', truncate: false, name: '', parent: '' };
+    const starting = mount.request(request, () => []);
+    await mount.stop();
+    await assert.rejects(starting, /changed/);
+});
+
+test('pair checks reject aliases of the staging directory before creating missing descendants', async () => {
+    const { checkMountOverlap } = await import('../src/drive/mount.js');
+    const alias = path.join(testDataHome, 'mount-alias');
+    const working = path.join(testDataHome, 'halyard/.halyard/mount');
+    await fsp.mkdir(working, { recursive: true });
+    await fsp.symlink(working, alias);
+    await assert.rejects(checkMountOverlap(path.join(alias, 'new', 'sub')), /overlap/);
+    await assert.rejects(fsp.stat(path.join(working, 'new')), { code: 'ENOENT' });
+});
+
+test('offline mount reuses a computer folder, respects exceptions and downloads only the selected file', async () => {
+    const drive = new OfflineDrive();
+    const client = drive.asClient();
+    const root = await drive.getMyFilesRootFolder();
+    drive.nodes.set(root.uid, root);
+    drive.nodes.set('docs', folder('docs', root.uid, 'Documents'));
+    drive.nodes.set('archive', folder('archive', root.uid, 'Archives'));
+    drive.putFile('work', 'work.txt', 'version one', 1000, 'rev-one', 'docs');
+    drive.putFile('keep', 'keep.txt', 'keep this', 1000, 'rev-two', 'archive');
+    drive.putFile('skip', 'skip.txt', 'skip this', 1000, 'rev-three', 'archive');
+    const metadata = new Map<string, unknown>();
+    const session = {
+        isLoggedIn: () => true, getClient: () => client, credentials: { uid: 'test' },
+        refreshNodes: async (uids: string[]) => uids.forEach(uid => drive.cache.delete(uid)),
+        async mountMetadata(key: string, value?: unknown) {
+            if (value !== undefined) metadata.set(key, value);
+            return metadata.get(key);
+        },
+    } as unknown as DriveSession;
+    const manager = new SyncManager(session);
+    const db = new SyncDatabase(path.join(testDataHome, 'halyard', 'sync.sqlite'));
+    const localPath = path.join(testDataHome, 'computer-documents');
+    let token = '';
+    const call = async (op: string, args = {}) => JSON.parse(JSON.stringify(await manager.mount.request({
+        op, token, uid: '', revision: '', stage: '', truncate: false, name: '', parent: root.uid, ...args,
+    }, () => [localPath])));
+    try {
+        await manager.start();
+        const pair = await manager.addPair({ localPath, remoteUid: 'docs', remotePath: 'Documents' });
+        await waitUntil(() => db.getBase(pair.id).has('work.txt'));
+        token = (await call('start')).token;
+        await call('list');
+        const work = (await call('list', { parent: 'docs' })).entries[0];
+        assert.equal(work.availability, 'linked');
+        const stage = await call('stage', work);
+        assert.equal(await fsp.readFile(stage.file, 'utf8'), 'version one');
+        await fsp.writeFile(stage.file, 'version two');
+        const saved = await call('save', { ...work, stage: stage.stage });
+        assert.equal(await fsp.readFile(path.join(localPath, 'work.txt'), 'utf8'), 'version two');
+        await call('release', stage);
+        await assert.rejects(call('availability', { ...saved, rule: 'online' }), /Confirm/);
+        assert.deepEqual(drive.downloads, ['work']);
+        const keep = (await call('list', { parent: 'archive' })).entries.find((item: {uid: string}) => item.uid === 'keep');
+        await call('availability', { ...keep, rule: 'offline' });
+        await waitUntil(() => db.getBase('managed-offline').has('Archives/keep.txt'));
+        assert.deepEqual(drive.downloads, ['work', 'keep']);
+        assert.equal(manager.getStatus().pairs.length, 1);
+        await assert.rejects(manager.removePair('managed-offline', true));
+        await call('stop');
+        const managedFile = path.join(db.getPair('managed-offline')!.localPath, 'Archives', 'keep.txt');
+        await fsp.writeFile(managedFile, 'watcher edit');
+        await waitUntil(() => drive.contents.get('keep')?.toString() === 'watcher edit', 10_000);
+        drive.getMyFilesRootFolder = async () => { throw new Error('offline'); };
+        drive.iterateFolderChildrenNodeUids = async function* () { throw new Error('offline'); };
+        token = (await call('start')).token;
+        await call('list');
+        const offline = (await call('list', { parent: 'archive' })).entries.find((item: {uid:string}) => item.uid === 'keep');
+        assert.equal(offline.availability, 'offline');
+        const copy = await call('stage', offline);
+        assert.equal(await fsp.readFile(copy.file, 'utf8'), 'watcher edit');
+        assert.deepEqual(drive.downloads, ['work', 'keep']);
+        assert.deepEqual(drive.trashed, []);
+    } finally {
+        await manager.stop();
+        db.close();
+    }
+});
+
+test('mount reuses 10,000 entries across restarts and loads only changed nodes from SDK events', async () => {
+    const { DriveMount } = await import('../src/drive/mount.js');
+    const drive = new OfflineDrive();
+    const root = await drive.getMyFilesRootFolder();
+    drive.nodes.set(root.uid, root);
+    drive.nodes.set('docs', folder('docs', root.uid, 'Documents'));
+    drive.nodes.set('other', folder('other', root.uid, 'Other'));
+    for (let n = 0; n < 10000; n++) drive.putFile('f' + n, 'file' + n, 'x', 1, 'v1', 'docs');
+    const data = new Map<string, string>();
+    const client = drive.asClient();
+    const session = {
+        getClient: () => client,
+        async mountMetadata(key: string, value?: unknown) {
+            if (value !== undefined) data.set(key, JSON.stringify(value));
+            const raw = data.get(key);
+            return raw ? JSON.parse(raw) : undefined;
+        },
+        async refreshNodes(uids: string[]) {
+            drive.refreshes.push(uids);
+            uids.forEach(uid => drive.cache.delete(uid));
+        },
+    } as unknown as DriveSession;
+    let mount = new DriveMount(session);
+    let token = '';
+    const call = async (op: string, parent = root.uid, version?: string) =>
+        JSON.parse(JSON.stringify(await mount.request({ op, parent, version, token,
+            uid: '', revision: '', stage: '', name: '', truncate: false }, () => [])));
+    const start = async () => { token = (await call('start')).token; };
+    await start();
+    await call('list');
+    const docs = await call('list', 'docs');
+    assert.equal(docs.entries.length, 10000);
+    await call('list', 'other');
+    assert.deepEqual(drive.enumerated, [root.uid, 'docs', 'other']);
+    drive.refreshes.length = 0;
+    assert.equal((await call('list', 'docs', docs.version)).unchanged, true);
+    await mount.stop();
+    mount = new DriveMount(session);
+    await start();
+    await call('list');
+    const again = await call('list', 'docs');
+    assert.equal(again.entries.length, 10000);
+    const other = await call('list', 'other');
+    assert.deepEqual(drive.refreshes, []);
+    drive.nodeEvent(drive.putFile('f3', 'edited', 'y', 2, 'v2', 'docs'));
+    await mount.events('shared');
+    assert.equal((await call('list', 'other', other.version)).unchanged, true);
+    const edited = await call('list', 'docs', again.version);
+    assert.equal(edited.entries.find((i: NodeEntity) => i.uid === 'f3').revision, 'v2');
+    assert.deepEqual(drive.refreshes, [['f3']]);
+    drive.nodeEvent(drive.putFile('f3', 'moved', 'y', 2, 'v2', 'other'));
+    await mount.events('shared');
+    assert.equal((await call('list', 'other', other.version)).entries[0].name, 'moved');
+    assert.equal((await call('list', 'docs', edited.version)).entries.length, 9999);
+    drive.nodes.delete('f3');
+    drive.emit({ type: DriveEventType.NodeDeleted, nodeUid: 'f3' } as DriveEvent);
+    await mount.events('shared');
+    assert.deepEqual((await call('list', 'other')).entries, []);
+    drive.nodeEvent(drive.putFile('f3', 'restored', 'y', 3, 'v3', 'other'), DriveEventType.NodeCreated);
+    await mount.events('shared');
+    assert.equal((await call('list', 'other')).entries[0].name, 'restored');
+    assert.deepEqual(drive.enumerated, [root.uid, 'docs', 'other']);
+    drive.emit({ type: DriveEventType.NodeDeleted, nodeUid: 'docs' } as DriveEvent);
+    await mount.events('shared');
+    await assert.rejects(call('list', 'docs'), /changed/);
+    drive.nodes.delete('docs');
+    drive.emit({ type: DriveEventType.TreeRefresh });
+    await mount.events('shared');
+    await call('list');
+    assert.deepEqual(drive.enumerated, [root.uid, 'docs', 'other', root.uid]);
+    drive.emit({ type: DriveEventType.TreeRemove });
+    await mount.events('shared');
+    await assert.rejects(call('list'), /no longer available/);
+    await mount.stop();
+    drive.iterateEvents = async function* () { throw new Error('offline'); };
+    await assert.rejects(start(), /no longer available/);
+    await mount.stop();
+});
+
+test('mount discards listings made before its first successful event cursor', async () => {
+    const { MountCache } = await import('../src/drive/mountCache.js');
+    const drive = new OfflineDrive();
+    const client = drive.asClient();
+    const saved = new Map<string, unknown>();
+    const session = {
+        getClient: () => client,
+        async mountMetadata(key: string, value?: unknown) {
+            if (value !== undefined) saved.set(key, value);
+            return saved.get(key);
+        },
+    } as unknown as DriveSession;
+    const cache = new MountCache(session, 'root', 'shared', new AbortController().signal);
+    const events = drive.iterateEvents;
+    drive.iterateEvents = async function* () { throw new Error('offline'); };
+    await cache.init();
+    await cache.list('root', undefined, async () => [{ uid: 'old' }], async () => []);
+    drive.iterateEvents = events;
+    await cache.update();
+    const entries = await cache.list('root', await cache.read('root'), async () => [{ uid: 'new' }], async () => []);
+    assert.deepEqual(entries, [{ uid: 'new' }]);
+});
+
+test('cached availability observes new rules, exclusions and pair removal on conditional opens', async () => {
+    const { DriveMount } = await import('../src/drive/mount.js');
+    const drive = new OfflineDrive();
+    const root = await drive.getMyFilesRootFolder();
+    drive.nodes.set(root.uid, root);
+    drive.putFile('doc', 'file.txt', 'x', 1, 'v1', root.uid);
+    const db = new SyncDatabase(':memory:');
+    const client = drive.asClient();
+    const mount = new DriveMount({ getClient: () => client, refreshNodes: async () => {} } as unknown as DriveSession,
+        { db, watched: true, set: async () => {} });
+    let token = '';
+    const call = async (op: string, version?: string) => JSON.parse(JSON.stringify(
+        await mount.request({ op, parent: root.uid, uid: '', token, version, stage: '',
+            revision: '', name: '', truncate: false }, () => [])));
+    try {
+        token = (await call('start')).token;
+        const { version, entries } = await call('list');
+        assert.equal(entries[0].availability, 'online');
+        assert.ok((await call('list', version)).unchanged);
+        const pair = { ...pairFor(testDataHome), remoteUid: root.uid, seeded: false };
+        db.insertPair(pair);
+        assert.equal((await call('list', version)).entries[0].availability, 'pending');
+        db.setAvailability(pair.id, 'doc', 'online');
+        assert.equal((await call('list', version)).entries[0].availability, 'online');
+        db.clearAvailability(pair.id);
+        assert.equal((await call('list', version)).entries[0].availability, 'pending');
+        db.updatePair(pair.id, { excludes: ['*.txt'] });
+        assert.equal((await call('list', version)).entries[0].availability, 'online');
+        db.markPairRemoved(pair.id, true);
+        assert.equal((await call('list', version)).entries[0].linked, false);
+    } finally {
+        await mount.stop();
+        db.close();
+    }
 });

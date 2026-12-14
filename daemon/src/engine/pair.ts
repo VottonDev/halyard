@@ -10,6 +10,7 @@ import { Executor, type Progress } from './execute.js';
 import { fillRequiredHashes, scanLocal } from './localScan.js';
 import { reconcile } from './reconcile.js';
 import { RemoteTree } from './remote.js';
+import { applyAvailability } from './sparse.js';
 import { describeSyncFailure } from './syncError.js';
 import type { Pair } from './types.js';
 
@@ -149,6 +150,14 @@ export class PairSyncer {
             return;
         }
 
+        if (pair.managed) {
+            const root = await fsp.realpath(pair.localPath).catch(() => null);
+            if (root !== pair.localPath) {
+                this.setStatus('error', 'Offline storage is missing or contains a symbolic link. Restore the original folder.');
+                return;
+            }
+        }
+
         // A previously-synced local root that has vanished was probably moved,
         // deleted, or unmounted. The user probably did not empty it file by file.
         // If we recreate it empty below and then reconcile, every synced
@@ -254,6 +263,8 @@ export class PairSyncer {
                 return;
             }
 
+            const checkAvailability = await applyAvailability(this.pair, this.db, { local, remote, base }, signal);
+            signal?.throwIfAborted();
             await fillRequiredHashes(this.pair.localPath, local, base, remote, signal);
             signal?.throwIfAborted();
 
@@ -289,6 +300,10 @@ export class PairSyncer {
                 onProgress: this.onProgress,
             });
             const result = await executor.run(plan.actions);
+            // Uploads and remote moves appear in the next Drive event batch.
+            // Only retry local work against this snapshot.
+            if (checkAvailability && !result.failed.length && plan.actions.every(action =>
+                ['moveLocal', 'download', 'refreshBase', 'createLocalFolder'].includes(action.kind))) this.dirty = true;
 
             this.stats.filesUp += result.filesUp;
             this.stats.filesDown += result.filesDown;

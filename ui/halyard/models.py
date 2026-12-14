@@ -184,10 +184,15 @@ class Status:
     online: bool = True
     activity: Activity | None = None
     pairs: tuple[Pair, ...] = ()
+    storage_status: str = ""
+    storage_error: str | None = None
+    storage_conflicts: int = 0
+    storage_pending: int = 0
 
     @classmethod
     def from_json(cls, data: Any) -> "Status":
         data = _as_dict(data)
+        storage = _as_dict(data.get("offlineStorage"))
         raw_pairs = data.get("pairs")
         pairs = tuple(
             Pair.from_json(p) for p in raw_pairs
@@ -200,15 +205,19 @@ class Status:
             online=bool(data.get("online", True)),
             activity=Activity.from_json(data.get("activity")),
             pairs=pairs,
+            storage_status=str(storage.get("status") or ""),
+            storage_error=storage.get("error") or None,
+            storage_conflicts=int(storage.get("conflicts") or 0),
+            storage_pending=int(storage.get("pending") or 0),
         )
 
     @property
     def total_conflicts(self) -> int:
-        return sum(p.stats.conflicts for p in self.pairs)
+        return self.storage_conflicts + sum(p.stats.conflicts for p in self.pairs)
 
     @property
     def total_pending(self) -> int:
-        return sum(p.stats.pending for p in self.pairs)
+        return self.storage_pending + sum(p.stats.pending for p in self.pairs)
 
     def activity_for(self, pair_id: str) -> Activity | None:
         if self.activity is not None and self.activity.pair_id == pair_id:
@@ -601,3 +610,21 @@ class VideoPreview:
         else: uri = None
         return cls(id=str(data.get("id") or ""), uid=str(data.get("uid") or ""), status=str(data.get("status") or "failed"),
                    uri=uri, size=int(_as_int(data.get("size"))), error=data.get("error") or None)
+
+
+@dataclass(frozen=True)
+class MountItem:
+    uid: str
+    parent: str
+    name: str
+    folder: bool
+    revision: str = ""
+    size: int = 0
+    mtime: float = 0
+    rule: str = "automatic"
+    availability: str | None = None
+    linked: bool = False
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls(**{key: data[key] for key in cls.__dataclass_fields__ if key in data})

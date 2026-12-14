@@ -9,5 +9,10 @@ Terminal=false
 Categories=Network;FileTransfer;GTK;
 Keywords=sync;proton;drive;cloud;backup;files;
 StartupNotify=true
+Implements=org.freedesktop.CloudProviders
 StartupWMClass=io.github.votton.Halyard
 X-GNOME-UsesNotifications=true
+
+[org.freedesktop.CloudProviders]
+BusName=io.github.votton.Halyard
+ObjectPath=/io/github/votton/Halyard/Cloud

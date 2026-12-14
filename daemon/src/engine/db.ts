@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 
 import { dataDir } from '../config.js';
+import { MANAGED_ID, type Availability } from './types.js';
 import type { BaseEntry, Conflict, HistoryFilter, NodeKind, Pair, SyncEvent } from './types.js';
 
 /**
@@ -23,6 +24,11 @@ const HISTORY_MAX_ROWS = 20_000;
  */
 export class SyncDatabase {
     private readonly db: DatabaseSync;
+    // Pair configuration and offline rules share one writer. Cursor updates,
+    // transfer progress and base entries do not change the compiled rules.
+    private ruleRevision = 0;
+    get availabilityRevision() { return this.ruleRevision; }
+
     private readonly statements = new Map<string, StatementSync>();
 
     constructor(file = path.join(dataDir, 'sync.sqlite')) {
@@ -47,6 +53,13 @@ export class SyncDatabase {
                 event_cursor TEXT,
                 created_at INTEGER NOT NULL,
                 last_sync_at INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS availability (
+                pair_id TEXT NOT NULL REFERENCES pairs(id) ON DELETE CASCADE,
+                uid TEXT NOT NULL,
+                rule TEXT NOT NULL CHECK (rule IN ('online','offline')),
+                PRIMARY KEY (pair_id, uid)
             );
 
             CREATE TABLE IF NOT EXISTS base_entries (
@@ -168,10 +181,31 @@ export class SyncDatabase {
         this.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(key, value);
     }
 
+    availabilityRules(pairId = MANAGED_ID): Map<string, 'offline' | 'online'> {
+        const rows = this.prepare('SELECT uid, rule FROM availability WHERE pair_id = ?')
+            .all(pairId) as { uid: string; rule: 'offline' | 'online' }[];
+        return new Map(rows.map(row => [row.uid, row.rule]));
+    }
+
+    setAvailability(pairId: string, uid: string, rule: Availability): void {
+        this.ruleRevision++;
+        if (rule === 'automatic') {
+            this.prepare('DELETE FROM availability WHERE pair_id = ? AND uid = ?').run(pairId, uid);
+        } else {
+            this.prepare('INSERT OR REPLACE INTO availability (pair_id, uid, rule) VALUES (?, ?, ?)')
+                .run(pairId, uid, rule);
+        }
+    }
+
+    clearAvailability(pairId: string): void {
+        this.ruleRevision++;
+        this.prepare('DELETE FROM availability WHERE pair_id = ?').run(pairId);
+    }
+
     // ---- Pairs
 
     listPairs(): Pair[] {
-        const rows = this.prepare('SELECT * FROM pairs WHERE removed = 0 ORDER BY created_at')
+        const rows = this.prepare('SELECT * FROM pairs WHERE removed IN (0, 2) ORDER BY created_at')
             .all() as Record<string, unknown>[];
         return rows.map(rowToPair);
     }
@@ -189,13 +223,15 @@ export class SyncDatabase {
     }
 
     markPairRemoved(id: string, removed: boolean): void {
+        this.ruleRevision++;
         this.prepare('UPDATE pairs SET removed = ?, enabled = ? WHERE id = ?').run(removed ? 1 : 0, removed ? 0 : 1, id);
     }
 
     insertPair(pair: Pair): void {
+        this.ruleRevision++;
         this.prepare(
-                `INSERT INTO pairs (id, local_path, remote_uid, remote_path, enabled, excludes, tree_event_scope_id, event_cursor, created_at, last_sync_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                `INSERT INTO pairs (id, local_path, remote_uid, remote_path, enabled, excludes, tree_event_scope_id, event_cursor, created_at, last_sync_at, removed)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             )
             .run(
                 pair.id,
@@ -208,11 +244,14 @@ export class SyncDatabase {
                 pair.eventCursor,
                 pair.createdAt,
                 pair.lastSyncAt,
+                // Older clients see only removed=0. Hide sparse storage from
+                // them so a downgrade cannot turn it into a full mirror.
+                pair.managed ? 2 : 0,
             );
     }
 
     updatePair(id: string, patch: Partial<Pair>): void {
-        const columns: Record<keyof Pair, string> = {
+        const columns: Record<Exclude<keyof Pair, 'managed'>, string> = {
             id: 'id',
             localPath: 'local_path',
             remoteUid: 'remote_uid',
@@ -229,7 +268,7 @@ export class SyncDatabase {
         const assignments: string[] = [];
         const values: Array<string | number | null> = [];
         for (const [key, value] of Object.entries(patch)) {
-            const column = columns[key as keyof Pair];
+            const column = columns[key as keyof typeof columns];
             if (!column || key === 'id') {
                 continue;
             }
@@ -245,11 +284,14 @@ export class SyncDatabase {
         if (assignments.length === 0) {
             return;
         }
+        if ('remoteUid' in patch || 'excludes' in patch || 'enabled' in patch ||
+            'localPath' in patch || 'seeded' in patch) this.ruleRevision++;
         values.push(id);
         this.prepare(`UPDATE pairs SET ${assignments.join(', ')} WHERE id = ?`).run(...values);
     }
 
     deletePair(id: string): void {
+        this.ruleRevision++;
         // Explicit child deletes: SQLite only cascades when foreign_keys is on
         // for this connection, and we would rather not depend on that here.
         this.prepare('DELETE FROM base_entries WHERE pair_id = ?').run(id);
@@ -319,6 +361,10 @@ export class SyncDatabase {
             );
     }
 
+    deleteBaseRow(pairId: string, relativePath: string): void {
+        this.prepare('DELETE FROM base_entries WHERE pair_id = ? AND path = ?').run(pairId, relativePath);
+    }
+
     deleteBaseEntry(pairId: string, entryPath: string): void {
         // '/' and '0' are adjacent in the primary key's binary ordering, so
         // this range contains only descendants (including literal % and _).
@@ -342,6 +388,11 @@ export class SyncDatabase {
     }
 
     // ---- Remote node mirror
+
+    remoteChildren(pairId: string, parent: string): RemoteNodeRow[] {
+        return this.prepare('SELECT * FROM remote_nodes WHERE pair_id = ? AND parent_uid = ? AND trashed = 0')
+            .all(pairId, parent) as RemoteNodeRow[];
+    }
 
     getRemoteNodes(pairId: string): RemoteNodeRow[] {
         return this.prepare('SELECT * FROM remote_nodes WHERE pair_id = ?').all(pairId) as RemoteNodeRow[];
@@ -608,6 +659,7 @@ function parseExcludes(value: unknown): string[] {
 function rowToPair(row: Record<string, unknown>): Pair {
     return {
         id: row.id as string,
+        ...(row.removed === 2 ? { managed: true } : {}),
         localPath: row.local_path as string,
         remoteUid: row.remote_uid as string,
         remotePath: row.remote_path as string,
