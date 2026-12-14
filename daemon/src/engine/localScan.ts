@@ -41,6 +41,26 @@ export async function hashFile(absolutePath: string, signal?: AbortSignal): Prom
     }
 }
 
+// Bound the filesystem queue and pay one promise per batch. Keep results in
+// readdir order so completion timing cannot change the order of the sync plan.
+const STAT_BATCH = 32;
+
+type ScanEntry = { absolute: string; relative: string; stats?: fs.Stats };
+
+function readStats(files: ScanEntry[]): Promise<void> {
+    if (!files.length) return Promise.resolve();
+    return new Promise(resolve => {
+        let pending = files.length;
+        for (const file of files) {
+            fs.lstat(file.absolute, (error, stats) => {
+                // A file can vanish between readdir and lstat.
+                if (!error) file.stats = stats;
+                if (--pending === 0) resolve();
+            });
+        }
+    });
+}
+
 /**
  * Walks a pair's local directory.
  *
@@ -65,51 +85,34 @@ export async function scanLocal(
             return;
         }
 
-        for (const entry of entries) {
+        let index = 0;
+        while (index < entries.length) {
+            const batch: ScanEntry[] = [];
+            while (index < entries.length && batch.length < STAT_BATCH) {
+                signal?.throwIfAborted();
+                const entry = entries[index++];
+                if (isIgnoredName(entry.name) || entry.isSymbolicLink()) continue;
+                const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+                if (isExcluded(relative)) continue;
+                batch.push({ absolute: path.join(directory, entry.name), relative });
+                // Don't hold stale sibling metadata while descending a subtree.
+                if (entry.isDirectory()) break;
+            }
             signal?.throwIfAborted();
-            if (isIgnoredName(entry.name)) {
-                continue;
-            }
-            const absolute = path.join(directory, entry.name);
-            const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-
-            if (entry.isSymbolicLink()) {
-                continue;
-            }
-
-            // Skip before descending: an excluded folder should cost nothing to
-            // ignore, not a full recursive walk we then discard.
-            if (isExcluded(relative)) {
-                continue;
-            }
-
-            let stats: fs.Stats;
-            try {
-                stats = await fsp.stat(absolute);
-            } catch {
-                // Vanished between readdir and stat; the next cycle will catch it.
-                continue;
-            }
-
-            if (entry.isDirectory()) {
+            await readStats(batch);
+            for (const { absolute, relative, stats } of batch) {
+                signal?.throwIfAborted();
+                if (!stats || !(stats.isDirectory() || stats.isFile())) continue;
+                const folder = stats.isDirectory();
                 items.set(relative, {
                     path: relative,
-                    type: 'folder',
+                    type: folder ? 'folder' : 'file',
                     mtime: Math.floor(stats.mtimeMs),
-                    size: 0,
+                    size: folder ? 0 : stats.size,
                     inode: Number(stats.ino),
                     device: Number(stats.dev),
                 });
-                await walk(absolute, relative);
-            } else if (entry.isFile()) {
-                items.set(relative, {
-                    path: relative,
-                    type: 'file',
-                    mtime: Math.floor(stats.mtimeMs),
-                    size: stats.size,
-                    inode: Number(stats.ino),
-                    device: Number(stats.dev),
-                });
+                if (folder) await walk(absolute, relative);
             }
         }
     }

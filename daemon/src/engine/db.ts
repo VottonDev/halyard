@@ -97,6 +97,8 @@ export class SyncDatabase {
             );
             CREATE INDEX IF NOT EXISTS remote_nodes_parent ON remote_nodes (pair_id, parent_uid);
 
+            CREATE INDEX IF NOT EXISTS remote_folders ON remote_nodes (pair_id, uid) WHERE type = 'folder';
+
             CREATE TABLE IF NOT EXISTS conflicts (
                 id TEXT PRIMARY KEY,
                 pair_id TEXT NOT NULL REFERENCES pairs(id) ON DELETE CASCADE,
@@ -392,6 +394,15 @@ export class SyncDatabase {
     remoteChildren(pairId: string, parent: string): RemoteNodeRow[] {
         return this.prepare('SELECT * FROM remote_nodes WHERE pair_id = ? AND parent_uid = ? AND trashed = 0')
             .all(pairId, parent) as RemoteNodeRow[];
+    }
+
+    hasRemoteNode(pairId: string, uid: string): boolean {
+        return !!this.prepare('SELECT 1 FROM remote_nodes WHERE pair_id = ? AND uid = ?').get(pairId, uid);
+    }
+
+    getRemoteFolders(pairId: string): Pick<RemoteNodeRow, 'uid' | 'parent_uid' | 'name'>[] {
+        return this.prepare("SELECT uid, parent_uid, name FROM remote_nodes WHERE pair_id = ? AND type = 'folder'")
+            .all(pairId) as Pick<RemoteNodeRow, 'uid' | 'parent_uid' | 'name'>[];
     }
 
     getRemoteNodes(pairId: string): RemoteNodeRow[] {

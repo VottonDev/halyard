@@ -30,6 +30,14 @@ class FakeDb {
         return `${pairId}::${uid}`;
     }
 
+    hasRemoteNode(pairId: string, uid: string): boolean {
+        return this.rows.has(this.key(pairId, uid));
+    }
+
+    getRemoteFolders(pairId: string): RemoteNodeRow[] {
+        return [...this.rows.values()].filter(row => row.pair_id === pairId && row.type === 'folder');
+    }
+
     getRemoteNodes(pairId: string): RemoteNodeRow[] {
         return [...this.rows.values()].filter((row) => row.pair_id === pairId);
     }
@@ -186,6 +194,26 @@ function makeTree(db: FakeDb, client: MockClient): RemoteTree {
 }
 
 describe('RemoteTree.applyEvent catch-up enumeration', () => {
+    test('pull sees catch-up writes and removals in the same batch without reading every node', async () => {
+        const db = new FakeDb();
+        const client = new MockClient();
+        const tree = makeTree(db, client);
+        db.getRemoteNodes = () => { throw new Error('unexpected full mirror read'); };
+        client.nodes.set('F', folderNode('F', ROOT, 'Folder'));
+        client.nodes.set('C', fileNode('C', 'F', 'child.txt'));
+        client.children.set('F', ['C']);
+        client.events = [
+            nodeEvent(DriveEventType.NodeUpdated, 'F', ROOT),
+            { type: DriveEventType.NodeDeleted, nodeUid: 'C', treeEventScopeId: 'scope', eventId: 'e2' },
+            { type: DriveEventType.NodeDeleted, nodeUid: 'F', treeEventScopeId: 'scope', eventId: 'e3' },
+            nodeEvent(DriveEventType.NodeCreated, 'C', 'F', 'e4'),
+        ];
+        await tree.pull();
+        expect(client.listCalls).toEqual(['F']);
+        expect(db.hasRemoteNode('p1', 'C')).toBe(false);
+        expect(db.hasRemoteNode('p1', 'F')).toBe(false);
+    });
+
     test('a shared-root metadata update keeps the path anchor and subsequent children intact', async () => {
         const db = new FakeDb();
         const client = new MockClient();
