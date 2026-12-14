@@ -73,6 +73,29 @@ class MountTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             trio.run(run, Path(directory))
 
+    def test_reopen_checks_version_and_reuses_badges_without_status_requests(self):
+        async def run():
+            service = AsyncMock()
+            drive = Drive(service, "root")
+            item = dict(uid="one", parent="root", name="one", folder=False,
+                        availability="online", rule="automatic", linked=False)
+            service.request.side_effect = [
+                {"entries": [item], "version": "initial"},
+                {"unchanged": True, "version": "initial"},
+                {"entries": [], "version": "changed"},
+            ]
+            await drive.opendir(fuse.ROOT_INODE, None)
+            await drive.opendir(fuse.ROOT_INODE, None)
+            self.assertEqual(service.request.await_args.kwargs["version"], "initial")
+            inode = drive.inodes["one"]
+            badge = await drive.getxattr(inode, b"user.halyard.badge", None)
+            self.assertIn(b"online", badge)
+            self.assertEqual(service.request.await_count, 2)
+            await drive.opendir(fuse.ROOT_INODE, None)
+            self.assertFalse(drive.children[fuse.ROOT_INODE])
+
+        trio.run(run)
+
     def test_remote_move_invalidates_old_directory_entry(self):
         async def run():
             service = AsyncMock()

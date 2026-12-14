@@ -170,7 +170,7 @@ export class LocalView {
     }
 
     /** Overlay only immediate children. A linked folder takes precedence over managed storage. */
-    async merge(parentUid: string, entries: Item[]): Promise<Item[]> {
+    async merge(parentUid: string, entries: Item[], offline = this.offline): Promise<Item[]> {
         const roots = new Map<string, Pair>();
         const pairs = this.db.listPairs();
         const linked = new Map(pairs.filter(pair => pair.id !== this.managedPairId).map(pair => [pair.remoteUid, pair]));
@@ -205,7 +205,7 @@ export class LocalView {
                 const relative = path.join(parent.relative, remote.name);
                 // Do not resurrect a pending local deletion from a stale Drive listing.
                 if (!excluded(relative) && this.db.getBaseEntry(parent.pair.id, relative)?.remoteUid === remote.uid &&
-                    this.offline(remote.uid)) result.delete(remote.name);
+                    offline(remote.uid)) result.delete(remote.name);
             }
             for (const name of names) {
                 const relative = path.join(parent.relative, name);

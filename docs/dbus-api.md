@@ -51,7 +51,7 @@ for mutations so the daemon can reject stale requests.
 | op | Additional fields | Result |
 |---|---|---|
 | `start` | none | `{token, root, path}` with the My Files UID and local mount path |
-| `list` | `parent` | `{entries: MountItem[]}` for one directory |
+| `list` | `parent`, optional `version` | `{entries: MountItem[], version?: string}` or `{unchanged: true, version: string}` |
 | `status` | `uid` | Availability for a listed item or the root |
 | `availability` | `uid, parent, name, revision, rule, confirmed` | Updated availability. Use empty parent, name and revision for the root |
 | `stage` | `uid, revision, parent, name, truncate` (boolean flag) | `{stage, file}` with an owner-only working path. Empty UID and revision create a new working file |
@@ -62,10 +62,15 @@ for mutations so the daemon can reject stale requests.
 | `trash` | `uid, revision, parent, name` | `{}`. Directories must be empty |
 | `stop` | none | `{}`. Cancels transfers and invalidates the mount |
 
+Use a listing version only for the same directory and mount session.
+Omit the version to request the full list. A missing or null version disables reuse.
+After 30 seconds, the helper requests the full list to check local state.
+The daemon can use encrypted metadata for this request.
+
 The `status` and `availability` operations return `{rule, availability, linked}`.
 Listed items also include these fields. The helper exposes this JSON in `user.halyard.status`.
 GNOME Files reads `user.halyard.badge` for the status icon.
-It provides `availability` and `rule` from a recent directory listing or a status request.
+It provides `availability`, `rule` and `linked` from a recent directory listing or a status request.
 The UI emits `io.github.votton.Halyard.RefreshBadges(b pendingOnly)` at `/io/github/votton/Halyard`.
 A true value refreshes pending downloads. A false value refreshes all known items after a setting change.
 

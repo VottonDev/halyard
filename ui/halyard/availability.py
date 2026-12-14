@@ -20,7 +20,7 @@ STATES = {
 }
 
 
-def _access(root, path, identity=None, value=None):
+def _access(root, path, identity=None, value=None, *, display=False):
     # O_PATH does not open the file for reading, which would download it.
     # Keep the inode fixed if the file moves or the mount disappears.
     fd = os.open(path, os.O_PATH | os.O_NOFOLLOW)
@@ -35,7 +35,8 @@ def _access(root, path, identity=None, value=None):
         if value is not None:
             os.setxattr(handle, "user.halyard.rule", value.encode())
             return
-        return current, json.loads(os.getxattr(handle, "user.halyard.status"))
+        attribute = "user.halyard.badge" if display else "user.halyard.status"
+        return current, json.loads(os.getxattr(handle, attribute))
     finally:
         os.close(fd)
 
@@ -73,7 +74,7 @@ class Availability:
         if self.mount is self.row.process and self.row.open.get_visible():
             threading.Thread(target=run, daemon=True).start()
 
-    def inspect(self, path, rule=None):
+    def inspect(self, path, rule=None, expected=None):
         def ready(result):
             identity, status = result
             if rule in ACTIONS:
@@ -81,7 +82,7 @@ class Availability:
             else:
                 self._show(path, identity, status)
 
-        self._run(lambda: _access(self.row.path, path), ready)
+        self._run(lambda: _access(self.row.path, path, expected), ready)
 
     def _show(self, path, identity, status):
         root = path == self.row.path
@@ -242,7 +243,7 @@ class OfflineFiles(Adw.Dialog):
                     break
                 child = folder / name
                 try:
-                    results.append((child, directory, _access(self.root, child)))
+                    results.append((child, directory, _access(self.root, child, display=True)))
                 except (OSError, ValueError):
                     results.append((child, directory, None))
             return results
@@ -292,7 +293,7 @@ class OfflineFiles(Adw.Dialog):
             action.set_icon_name(symbol)
         else:
             action.set_label(label)
-        action.connect("clicked", lambda *_: self.access.change(path, identity, status, rule))
+        action.connect("clicked", lambda *_: self.access.inspect(path, rule, identity))
         item.add_suffix(action)
         if directory and not current_folder:
             item.add_suffix(Gtk.Image(icon_name="go-next-symbolic", css_classes=["dim-label"]))
@@ -303,6 +304,6 @@ class OfflineFiles(Adw.Dialog):
         if status["rule"] != "automatic":
             reset = Gtk.Button(icon_name="edit-undo-symbolic", css_classes=["flat"],
                                valign=Gtk.Align.CENTER, tooltip_text="Use the default for this location")
-            reset.connect("clicked", lambda *_: self.access.change(path, identity, status, "automatic"))
+            reset.connect("clicked", lambda *_: self.access.inspect(path, "automatic", identity))
             item.add_suffix(reset)
         return item

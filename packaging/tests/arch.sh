@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run inside a disposable Arch container, never on the host.
 set -euo pipefail
-pacman -Syu --noconfirm --needed base-devel nodejs python python-gobject python-pyfuse3 gtk4 libadwaita \
+pacman -Syu --noconfirm --needed base-devel nodejs python python-gobject python-pyfuse3 nautilus-python libcloudproviders gtk4 libadwaita \
     dbus gnome-keyring xdg-desktop-portal gst-plugins-base gst-plugins-good desktop-file-utils namcap
 useradd --create-home builder
 mkdir -p /build

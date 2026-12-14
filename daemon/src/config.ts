@@ -29,22 +29,8 @@ export const cacheDir = xdgDir('XDG_CACHE_HOME', '.cache');
 export const stateDir = xdgDir('XDG_STATE_HOME', '.local/state');
 
 /** Bare host; the SDK prefixes https:// itself. */
-export const baseUrl = process.env.HALYARD_DRIVE_BASE_URL ?? 'drive-api.proton.me';
-
-/**
- * Account host is derived from the Drive host so that pointing the daemon at a
- * test environment moves both together, matching how the reference CLI does it.
- */
-export const accountUrl = ((): string => {
-    if (process.env.HALYARD_ACCOUNT_URL) {
-        return process.env.HALYARD_ACCOUNT_URL;
-    }
-    const labels = baseUrl.split('.');
-    if (labels[0] === 'drive-api') {
-        return ['account', ...labels.slice(1)].join('.');
-    }
-    return 'account.proton.me';
-})();
+export const baseUrl = 'drive-api.proton.me';
+export const accountUrl = 'account.proton.me';
 
 /**
  * Legacy trash folder from earlier versions that quarantined remotely-deleted

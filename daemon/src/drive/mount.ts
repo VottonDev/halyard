@@ -9,6 +9,7 @@ import { finished } from 'node:stream/promises';
 import { dataDir } from '../config.js';
 import { mediaTypeFor } from '../engine/execute.js';
 import { AvailabilityView, type OfflineBindings } from './availability.js';
+import { MountCache } from './mountCache.js';
 import { LocalView } from './localView.js';
 import { MANAGED_ID, type Availability } from '../engine/types.js';
 import { describeSyncFailure } from '../engine/syncError.js';
@@ -60,7 +61,7 @@ function describe(node: NodeEntity) {
 type Item = NonNullable<ReturnType<typeof describe>>;
 type Request = { op: string; token: string; parent: string; name: string; uid: string;
     revision: string; stage: string; truncate: boolean; target?: string; targetRevision?: string;
-    rule?: Availability; confirmed?: boolean; sourceParent?: string; sourceName?: string };
+    version?: string; rule?: Availability; confirmed?: boolean; sourceParent?: string; sourceName?: string };
 
 class Mount {
     readonly token = randomUUID();
@@ -68,8 +69,10 @@ class Mount {
     readonly items = new Map<string, Item>();
     readonly stages = new Map<string, string>();
     private readonly local?: LocalView;
+    readonly cache: MountCache<Item>;
     constructor(readonly root: string, readonly work: string, readonly session: DriveSession,
-        readonly bindings?: OfflineBindings) {
+        readonly bindings?: OfflineBindings, scope = '') {
+        this.cache = new MountCache(session, root, scope, this.abort.signal);
         if (bindings) this.local = new LocalView(bindings.db, root, MANAGED_ID,
             uid => this.view().resolve(uid).offline, this.abort.signal);
     }
@@ -82,10 +85,10 @@ class Mount {
     private status(uid: string, view = this.view()) {
         const { linked, rule, offline, pairId, relative } = view.resolve(uid);
         const db = this.bindings!.db;
+        if (!offline) return { linked, rule, availability: 'online' };
         const available = relative ? this.local?.has(uid) || db.getBaseEntry(pairId, relative)?.remoteUid === uid
             : db.getPair(pairId)?.seeded;
-        return { linked, rule, availability: !offline ? 'online' :
-            available ? (linked ? 'linked' : 'offline') : 'pending' };
+        return { linked, rule, availability: available ? (linked ? 'linked' : 'offline') : 'pending' };
     }
 
     private async availability(req: Request) {
@@ -138,22 +141,28 @@ class Mount {
         if (uid !== this.root && !(await this.current(uid)).folder) throw new Error(changed);
     }
 
-    async list(parent: string) {
+    async list(parent: string, previous?: string) {
+        let version = this.cache.version;
+        if (previous && this.versions.get(parent) === previous &&
+            this.cache.current(previous, parent, this.items)) {
+            return { version: previous, unchanged: true };
+        }
         if (parent !== this.root && !this.items.get(parent)?.folder) throw new Error(changed);
         let entries: Item[] = [];
         if (!parent.startsWith('local:')) {
-            const key = 'list:' + parent;
+            const saved = await this.cache.read(parent);
             try {
-                entries = await this.remoteList(parent);
-                await this.session.mountMetadata?.(key, entries).catch(() => {});
+                entries = await this.cache.list(parent, saved, () => this.remoteList(parent),
+                    uids => this.loadNodes(parent, uids));
             } catch (error) {
                 if (!describeSyncFailure(error).transient || !this.bindings) throw error;
-                const cached = await this.session.mountMetadata?.<Item[]>(key);
+                version = undefined;
+                const cached = Array.isArray(saved) ? saved : saved?.entries;
                 const { pairId } = this.view().resolve(parent);
                 const db = this.bindings.db;
                 const mirror = db.remoteChildren(pairId, parent);
                 if (!cached && !mirror.length && !this.local?.has(parent) && !db.getPair(pairId)?.seeded) throw error;
-                entries = cached ?? [];
+                entries = cached ? [...cached] : [];
                 const known = new Set(entries.map(item => item.uid));
                 for (const row of mirror) {
                     if (known.has(row.uid) || !validName(row.name)) continue;
@@ -162,14 +171,18 @@ class Mount {
                 }
             }
         }
-        if (this.local) {
-            for (const item of entries) this.items.set(item.uid, item);
-            entries = await this.local.merge(parent, entries);
+        const view = this.bindings ? this.view() : undefined;
+        if (this.local && view) {
+            for (const item of entries) this.remember(item);
+            entries = await this.local.merge(parent, entries, uid => view.resolve(uid).offline);
         }
-        for (const item of entries) this.items.set(item.uid, item);
-        if (!this.bindings) return { entries };
-        const view = this.view();
-        return { entries: entries.map(item => ({ ...item, ...this.status(item.uid, view) })) };
+        for (const item of entries) this.remember(item);
+        // Only a manager with file watchers can vouch for the local overlay.
+        if (this.local?.has(parent) && !this.bindings?.watched) version = undefined;
+        if (version) this.versions.set(parent, version);
+        else this.versions.delete(parent);
+        if (!view) return { entries, version };
+        return { version, entries: entries.map(item => ({ ...item, ...this.status(item.uid, view) })) };
     }
 
     private async remoteList(parent: string) {
@@ -177,11 +190,16 @@ class Mount {
         const client = this.session.getClient();
         const uids = [];
         for await (const uid of client.iterateFolderChildrenNodeUids(parent, undefined, this.abort.signal)) uids.push(uid);
+        return this.loadNodes(parent, uids);
+    }
+
+    private async loadNodes(parent: string, uids: string[]) {
+        const client = this.session.getClient();
         const entries: Item[] = [];
         if (uids.length) {
             await this.session.refreshNodes(uids);
             for await (const node of client.iterateNodes(uids, this.abort.signal)) {
-                if ('missingUid' in node) continue;
+                if ('missingUid' in node) throw new Error(changed);
                 const item = describe(node);
                 if (!item || item.parent !== parent) continue;
                 entries.push(item);
@@ -325,12 +343,57 @@ class Mount {
         return item;
     }
 
+    private readonly versions = new Map<string, string>();
+
+    localChanged() {
+        this.versions.clear();
+    }
+
+    private remember(item: Item) {
+        const old = this.items.get(item.uid);
+        if (old?.parent && old.parent !== item.parent) this.versions.delete(old.parent);
+        this.items.set(item.uid, item);
+    }
+
+    private checkPath(uid: string | undefined) {
+        const seen = new Set<string>();
+        while (uid && uid !== this.root) {
+            if (seen.has(uid) || this.cache.removed(uid)) throw new Error(changed);
+            seen.add(uid);
+            uid = this.items.get(uid)?.parent;
+        }
+    }
+
     async run(req: Request) {
+        this.cache.assertAvailable();
+        this.checkPath(req.parent);
+        this.checkPath(req.sourceParent);
+        this.checkPath(req.uid);
+        let local = this.local?.has(req.uid);
+        try {
+            const result = await this.execute(req);
+            if ('uid' in result && typeof result.uid === 'string') local = this.local?.has(result.uid);
+            return result;
+        } finally {
+            // Also invalidate after an ambiguous write failure. Drive may have
+            // committed the change before the response was lost.
+            if (req.op === 'availability') this.versions.clear();
+            if (['save', 'mkdir', 'trash', 'rename'].includes(req.op)) {
+                for (const parent of new Set([req.parent, req.sourceParent])) {
+                    if (!parent) continue;
+                    this.versions.delete(parent);
+                    if (!local && !this.cache.revoked) await this.cache.invalidate(parent);
+                }
+            }
+        }
+    }
+
+    private async execute(req: Request) {
         if (['mkdir', 'save', 'rename'].includes(req.op) && !validName(req.name)) throw new Error('Invalid filename.');
         switch (req.op) {
             case 'status': return this.status(req.uid);
             case 'availability': return this.availability(req);
-            case 'list': return this.list(req.parent);
+            case 'list': return this.list(req.parent, req.version);
             case 'stage': return this.stage(req);
             case 'release':
                 this.stages.delete(req.stage);
@@ -367,10 +430,30 @@ export class DriveMount {
     private active?: Mount;
     private generation = 0;
     private pending = new Set<Promise<unknown>>();
-    constructor(private readonly session: DriveSession, private readonly bindings?: OfflineBindings) {}
+    constructor(private readonly session: DriveSession, private readonly bindings?: OfflineBindings,
+        private readonly watch?: (scope: string, enable: boolean) => void) {}
+
+    get scope() { return this.active?.cache.scope; }
+
+    localChanged() { this.active?.localChanged(); }
+
+    async events(scope: string) {
+        const mount = this.active;
+        if (!mount || mount.cache.scope !== scope) return;
+        const update = mount.cache.update();
+        this.pending.add(update);
+        try {
+            await update;
+            if (mount.cache.revoked && mount === this.active) {
+                this.watch?.(scope, false);
+                mount.abort.abort();
+            }
+        } finally { this.pending.delete(update); }
+    }
 
     async stop(): Promise<void> {
         this.generation++;
+        if (this.scope) this.watch?.(this.scope, false);
         this.active?.abort.abort();
         this.active = undefined;
         // createFolder and renameNode cannot be cancelled. Let them settle
@@ -387,8 +470,11 @@ export class DriveMount {
             const client = this.session.getClient();
             for (const local of pairs()) await checkMountOverlap(local);
             let root: string;
+            let scope = '';
             try {
-                root = (await client.getMyFilesRootFolder()).uid;
+                const folder = await client.getMyFilesRootFolder();
+                root = folder.uid;
+                scope = folder.treeEventScopeId;
                 await this.session.mountMetadata?.('root', root).catch(() => {});
             } catch (error) {
                 if (!describeSyncFailure(error).transient) throw error;
@@ -401,8 +487,18 @@ export class DriveMount {
             await fs.mkdir(work, { mode: 0o700, recursive: true });
             if (await fs.realpath(work) !== work) throw new Error('Check the mount working folder for symbolic links.');
             if (generation !== this.generation || client !== this.session.getClient()) throw new Error(changed);
-            this.active = new Mount(root, work, this.session, this.bindings);
-            return { token: this.active.token, root, path: mountPath };
+            const mount = new Mount(root, work, this.session, this.bindings, scope);
+            this.active = mount;
+            const init = mount.cache.init();
+            this.pending.add(init);
+            let resume;
+            try { resume = await init; } finally { this.pending.delete(init); }
+            mount.abort.signal.throwIfAborted();
+            if (mount.cache.scope) {
+                this.watch?.(mount.cache.scope, true);
+                if (resume) void this.events(mount.cache.scope);
+            }
+            return { token: mount.token, root, path: mountPath };
         }
         const mount = this.active;
         if (!mount || req.token !== mount.token) throw new Error('Mount expired. Mount Halyard Drive again.');

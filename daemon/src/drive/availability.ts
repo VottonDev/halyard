@@ -5,6 +5,7 @@ import { MANAGED_ID, type Availability } from '../engine/types.js';
 
 export type OfflineBindings = {
     db: SyncDatabase;
+    watched?: boolean;
     set(root: string, pairId: string, uid: string, rule: Availability, validate: () => void): Promise<void>;
 };
 
@@ -17,7 +18,7 @@ export class AvailabilityView {
     private readonly rules = new Map<string, Map<string, 'online' | 'offline'>>();
 
     constructor(private db: SyncDatabase, private root: string, private entries: Map<string, Entry>) {
-        this.roots = new Map(db.listPairs().filter(pair => !pair.managed).map(pair => [pair.remoteUid, pair]));
+        this.roots = new Map(db.listPairs().filter(pair => !pair.managed).map(pair => [pair.remoteUid, { id: pair.id, excludes: compileExcludes(pair.excludes) }]));
     }
 
     resolve(uid: string) {
@@ -41,7 +42,7 @@ export class AvailabilityView {
             rules = this.db.availabilityRules(pairId);
             this.rules.set(pairId, rules);
         }
-        const excluded = names.some(isIgnoredName) || !!(pair && compileExcludes(pair.excludes)(names.join('/')));
+        const excluded = names.some(isIgnoredName) || !!(pair && pair.excludes(names.join('/')));
         const inherited = chain.find(id => rules.has(id));
         const offline = !excluded && (inherited ? rules.get(inherited) === 'offline' : !!pair);
         const rule: Availability = rules.get(uid) ?? 'automatic';

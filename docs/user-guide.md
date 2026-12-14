@@ -46,9 +46,13 @@ You can also open this path in other applications. The mount shows files
 and folders in **My Files**. It excludes **Shared with me**, **Photos**,
 symbolic links and online documents without a downloadable revision.
 
-Halyard lists each folder when you open it. It can reuse the list for
-30 seconds. If a change from another device does not appear, open the
-folder again after 30 seconds.
+Halyard saves an encrypted list of each folder you open.
+It can reuse this list after you restart the computer.
+Drive events tell Halyard which items changed. Recent changes from another
+device can take time to appear. Reopen the folder after sync finishes.
+
+Halyard requests a new list if the cache is missing or too old to update.
+It lists only the folder you open. A saved list does not make file contents available offline.
 
 For an online file, Halyard downloads and verifies the file when you open it.
 Thumbnail previews can also open files. Keep enough space for all open files.

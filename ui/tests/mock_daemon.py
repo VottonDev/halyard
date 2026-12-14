@@ -1106,7 +1106,8 @@ class MockDaemon:
                     raise ValueError("Invalid offline setting.")
             result = self._mount_status(uid)
         elif op == "list":
-            result = dict(entries=[dict(item, **self._mount_status(item["uid"]))
+            # Local-backed directories always return a fresh overlay.
+            result = dict(version=None, entries=[dict(item, **self._mount_status(item["uid"]))
                                    for item in self.mount_items.values()
                                    if item["parent"] == req["parent"]])
         elif op == "stage":

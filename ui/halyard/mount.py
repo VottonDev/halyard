@@ -97,6 +97,7 @@ class Drive(fuse.Operations):
         self.inodes = {root: fuse.ROOT_INODE}
         self.children = {}
         self.expires = {}
+        self.versions = {}
         self.files = {}
         self.directories = {}
         self.next_handle = 1
@@ -117,12 +118,19 @@ class Drive(fuse.Operations):
             self.nodes[inode] = item
         return inode
 
-    async def listing(self, parent):
+    async def listing(self, parent, reopen=False):
         if not self.nodes[parent].folder:
             raise fuse.FUSEError(errno.ENOTDIR)
-        if self.expires.get(parent, 0) <= time.monotonic():
+        fresh = self.expires.get(parent, 0) > time.monotonic()
+        if not fresh or reopen:
             uid = self.nodes[parent].uid
-            result = await self.service.request("list", parent=uid)
+            # A conditional open checks the daemon's local event state only.
+            # Never extend the lifetime of a cached status on a cache hit.
+            version = self.versions.get(parent) if fresh else None
+            result = await self.service.request("list", parent=uid, version=version)
+            if version and result.get("unchanged") and result.get("version") == version:
+                return self.children[parent]
+            self.versions[parent] = result.get("version")
             children = {}
             for entry in result["entries"]:
                 item = MountItem.from_dict(entry)
@@ -176,7 +184,8 @@ class Drive(fuse.Operations):
             item = self.nodes[inode]
             if (item.uid and item.availability and item.availability != "pending"
                     and self.expires.get(self.inodes.get(item.parent), 0) > time.monotonic()):
-                return json.dumps({"availability": item.availability, "rule": item.rule}).encode()
+                return json.dumps({"availability": item.availability, "rule": item.rule,
+                                   "linked": item.linked}).encode()
             name = b"user.halyard.status"
         if name not in (b"user.halyard.rule", b"user.halyard.availability", b"user.halyard.status"):
             raise fuse.FUSEError(errno.ENODATA)
@@ -230,7 +239,7 @@ class Drive(fuse.Operations):
     async def opendir(self, inode, ctx):
         handle = self.next_handle
         self.next_handle += 1
-        self.directories[handle] = tuple((await self.listing(inode)).items())
+        self.directories[handle] = tuple((await self.listing(inode, reopen=True)).items())
         return handle
 
     @operation

@@ -1117,3 +1117,102 @@ test('offline mount reuses a computer folder, respects exceptions and downloads 
         db.close();
     }
 });
+
+test('mount reuses 10,000 entries across restarts and loads only changed nodes from SDK events', async () => {
+    const { DriveMount } = await import('../src/drive/mount.js');
+    const drive = new OfflineDrive();
+    const root = await drive.getMyFilesRootFolder();
+    drive.nodes.set(root.uid, root);
+    drive.nodes.set('docs', folder('docs', root.uid, 'Documents'));
+    drive.nodes.set('other', folder('other', root.uid, 'Other'));
+    for (let n = 0; n < 10000; n++) drive.putFile('f' + n, 'file' + n, 'x', 1, 'v1', 'docs');
+    const data = new Map<string, string>();
+    const client = drive.asClient();
+    const session = {
+        getClient: () => client,
+        async mountMetadata(key: string, value?: unknown) {
+            if (value !== undefined) data.set(key, JSON.stringify(value));
+            const raw = data.get(key);
+            return raw ? JSON.parse(raw) : undefined;
+        },
+        async refreshNodes(uids: string[]) {
+            drive.refreshes.push(uids);
+            uids.forEach(uid => drive.cache.delete(uid));
+        },
+    } as unknown as DriveSession;
+    let mount = new DriveMount(session);
+    let token = '';
+    const call = async (op: string, parent = root.uid, version?: string) =>
+        JSON.parse(JSON.stringify(await mount.request({ op, parent, version, token,
+            uid: '', revision: '', stage: '', name: '', truncate: false }, () => [])));
+    const start = async () => { token = (await call('start')).token; };
+    await start();
+    await call('list');
+    const docs = await call('list', 'docs');
+    assert.equal(docs.entries.length, 10000);
+    await call('list', 'other');
+    assert.deepEqual(drive.enumerated, [root.uid, 'docs', 'other']);
+    drive.refreshes.length = 0;
+    assert.equal((await call('list', 'docs', docs.version)).unchanged, true);
+    await mount.stop();
+    mount = new DriveMount(session);
+    await start();
+    await call('list');
+    const again = await call('list', 'docs');
+    assert.equal(again.entries.length, 10000);
+    const other = await call('list', 'other');
+    assert.deepEqual(drive.refreshes, []);
+    drive.nodeEvent(drive.putFile('f3', 'edited', 'y', 2, 'v2', 'docs'));
+    await mount.events('shared');
+    assert.equal((await call('list', 'other', other.version)).unchanged, true);
+    const edited = await call('list', 'docs', again.version);
+    assert.equal(edited.entries.find((i: NodeEntity) => i.uid === 'f3').revision, 'v2');
+    assert.deepEqual(drive.refreshes, [['f3']]);
+    drive.nodeEvent(drive.putFile('f3', 'moved', 'y', 2, 'v2', 'other'));
+    await mount.events('shared');
+    assert.equal((await call('list', 'other', other.version)).entries[0].name, 'moved');
+    assert.equal((await call('list', 'docs', edited.version)).entries.length, 9999);
+    drive.nodes.delete('f3');
+    drive.emit({ type: DriveEventType.NodeDeleted, nodeUid: 'f3' } as DriveEvent);
+    await mount.events('shared');
+    assert.deepEqual((await call('list', 'other')).entries, []);
+    assert.deepEqual(drive.enumerated, [root.uid, 'docs', 'other']);
+    drive.emit({ type: DriveEventType.NodeDeleted, nodeUid: 'docs' } as DriveEvent);
+    await mount.events('shared');
+    await assert.rejects(call('list', 'docs'), /changed/);
+    drive.nodes.delete('docs');
+    drive.emit({ type: DriveEventType.TreeRefresh });
+    await mount.events('shared');
+    await call('list');
+    assert.deepEqual(drive.enumerated, [root.uid, 'docs', 'other', root.uid]);
+    drive.emit({ type: DriveEventType.TreeRemove });
+    await mount.events('shared');
+    await assert.rejects(call('list'), /no longer available/);
+    await mount.stop();
+    drive.iterateEvents = async function* () { throw new Error('offline'); };
+    await assert.rejects(start(), /no longer available/);
+    await mount.stop();
+});
+
+test('mount discards listings made before its first successful event cursor', async () => {
+    const { MountCache } = await import('../src/drive/mountCache.js');
+    const drive = new OfflineDrive();
+    const client = drive.asClient();
+    const saved = new Map<string, unknown>();
+    const session = {
+        getClient: () => client,
+        async mountMetadata(key: string, value?: unknown) {
+            if (value !== undefined) saved.set(key, value);
+            return saved.get(key);
+        },
+    } as unknown as DriveSession;
+    const cache = new MountCache(session, 'root', 'shared', new AbortController().signal);
+    const events = drive.iterateEvents;
+    drive.iterateEvents = async function* () { throw new Error('offline'); };
+    await cache.init();
+    await cache.list('root', undefined, async () => [{ uid: 'old' }], async () => []);
+    drive.iterateEvents = events;
+    await cache.update();
+    const entries = await cache.list('root', await cache.read('root'), async () => [{ uid: 'new' }], async () => []);
+    assert.deepEqual(entries, [{ uid: 'new' }]);
+});

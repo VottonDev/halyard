@@ -76,8 +76,13 @@ export class SyncManager {
 
     constructor(private readonly session: DriveSession) {
         this.mount = new DriveMount(session, {
-            db: this.db,
+            db: this.db, watched: true,
             set: (...args) => this.setAvailability(...args),
+        }, (scope, enable) => {
+            if (enable) this.scheduler?.addScope(scope);
+            else if (![...this.syncers.values()].some(s => s.pair.treeEventScopeId === scope)) {
+                this.scheduler?.removeScope(scope);
+            }
         });
         this.paused = this.db.getSetting('paused') === '1';
     }
@@ -211,6 +216,7 @@ export class SyncManager {
         try {
             const client = this.session.getClient();
             this.scheduler = await client.getEventScheduler(async (scopeId: string) => {
+                await this.mount.events(scopeId);
                 const affected = [...this.syncers.values()].filter(
                     (syncer) => syncer.pair.treeEventScopeId === scopeId && syncer.pair.enabled,
                 );
@@ -221,6 +227,7 @@ export class SyncManager {
                 }
             });
 
+            if (this.mount.scope) this.scheduler.addScope(this.mount.scope);
             for (const syncer of this.syncers.values()) {
                 if (syncer.pair.treeEventScopeId) {
                     this.scheduler.addScope(syncer.pair.treeEventScopeId);
@@ -259,6 +266,7 @@ export class SyncManager {
     }
 
     private startWatching(pair: Pair): void {
+        this.mount.localChanged();
         if (this.watchers.has(pair.id)) {
             return;
         }
@@ -291,6 +299,7 @@ export class SyncManager {
     }
 
     private stopWatching(pairId: string): void {
+        this.mount.localChanged();
         const watcher = this.watchers.get(pairId);
         if (watcher) {
             void watcher.close();
@@ -304,6 +313,7 @@ export class SyncManager {
     }
 
     private onLocalChange(pairId: string): void {
+        this.mount.localChanged();
         const existing = this.debounces.get(pairId);
         if (existing) {
             clearTimeout(existing);
@@ -717,7 +727,7 @@ export class SyncManager {
             const stillUsed = [...this.syncers.values()].some(
                 (other) => other.pair.id !== id && other.pair.treeEventScopeId === syncer.pair.treeEventScopeId,
             );
-            if (!stillUsed) {
+            if (!stillUsed && this.mount.scope !== syncer.pair.treeEventScopeId) {
                 this.scheduler?.removeScope(syncer.pair.treeEventScopeId);
             }
         }
