@@ -141,23 +141,25 @@ The mock provides:
 - An animated transfer that emits `StatusChanged` roughly four times a second.
 - A sign-in flow that completes a few seconds after `BeginLogin`.
 
-## Startup update check
+## Release updates
 
-Once per UI process, after presenting the window, Halyard checks the version in
-`daemon/package.json` on GitHub's `VottonDev/halyard` main branch. A newer stable
-version shows a banner with a link to the installation instructions. This is a
-main-branch version check, not a GitHub Releases check. `daemon/package.json`
-is the single version source. The UI reads it in a checkout and uses generated
-version metadata in an installation.
+Halyard checks the latest stable GitHub release once at startup.
+Select **Check for Updates…** in the main menu to check again.
+The request has a five-second timeout. It sends no Proton credentials or file names.
+Halyard ignores startup errors and shows errors from manual checks.
 
-The check runs in a background thread with a five-second network timeout.
-Offline and invalid responses are ignored, with no retries or periodic polling.
-It sends no Proton credentials or sync metadata and does not install anything.
+For a manual installation, **Update and Restart** downloads the release archive.
+Halyard verifies the size and SHA-256 digest against the GitHub release metadata.
+It prepares the UI and bundled daemon in a separate directory.
+The update requires a running Halyard systemd user service.
+If the service fails to restart, Halyard restores the previous application files.
+System installations use the distribution package manager.
+A checkout opens the release page.
 
 Run the offline update-check tests without starting the UI or daemon:
 
 ```sh
-PYTHONPATH=. python3 -m unittest discover -s tests -p 'test_update_check.py'
+PYTHONPATH=. python3 -m unittest discover -s tests -p 'test_update*.py'
 ```
 
 ## Test the mount

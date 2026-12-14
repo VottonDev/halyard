@@ -103,6 +103,8 @@ class Availability:
 
     def change(self, path, identity, status, rule):
         def saved(_):
+            from .cloud_provider import refresh_badges
+            refresh_badges()
             text = {"offline": "Halyard will keep this on your device.",
                     "online": "Halyard will free up space after sync.",
                     "automatic": "Halyard will use the default for this location."}[rule]

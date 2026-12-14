@@ -114,6 +114,8 @@ def stage(destination, package_name="halyard"):
         ("daemon/dist/THIRD_PARTY_LICENSES.txt", "usr/share/doc/halyard/THIRD_PARTY_LICENSES.txt"),
     ):
         install(ROOT / source, target)
+    for icon in (ROOT / "ui/halyard/data/icons/hicolor/scalable/emblems").glob("*.svg"):
+        install(icon, "usr/share/icons/hicolor/scalable/emblems/" + icon.name)
     install(ROOT / "LICENSE", license_target / "LICENSE")
     for notice in sorted(license_root.rglob("*")):
         if notice.is_file():

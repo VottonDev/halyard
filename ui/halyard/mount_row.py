@@ -16,6 +16,7 @@ class MountBanner:
                                tooltip_text="Open Halyard Drive in Files")
         self.open.connect("clicked", self.open_files)
         self.banner.connect("button-clicked", self._respond)
+        self._after_disconnect = None
         self._signed_in = False
         self._restart = False
         self._manual = False
@@ -81,14 +82,23 @@ class MountBanner:
         stream = Gio.DataInputStream.new(self.process.get_stdout_pipe())
         stream.read_line_async(GLib.PRIORITY_DEFAULT, None, self._message, self.process)
 
-    def disconnect_drive(self):
+    def _disconnected(self, ok):
+        callback, self._after_disconnect = self._after_disconnect, None
+        if callback:
+            callback(ok)
+
+    def disconnect_drive(self, done=None):
         if self.open.get_visible() and not self._disconnecting:
+            self._after_disconnect = done
             self._disconnecting = True
             try:
                 self.process.get_stdin_pipe().write(b"U", None)
             except GLib.Error as error:
                 self._disconnecting = False
                 self.toast(error.message)
+                self._disconnected(False)
+        elif done:
+            done(False)
 
     def _message(self, stream, result, process):
         try:
@@ -102,6 +112,7 @@ class MountBanner:
             return
         if line == "BUSY":
             self._disconnecting = False
+            self._disconnected(False)
             self.toast("Close all files in Halyard Drive before you disconnect it.")
         elif line == "READY":
             if self._signed_in and not process.get_stdin_pipe().is_closed():
@@ -132,3 +143,4 @@ class MountBanner:
             self.signed_in()
         else:
             self._offer_retry()
+        self._disconnected(process.get_successful())

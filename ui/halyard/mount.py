@@ -170,6 +170,14 @@ class Drive(fuse.Operations):
 
     @operation
     async def getxattr(self, inode, name, ctx):
+        if name == b"user.halyard.badge":
+            # Reuse the status supplied with the directory listing. Avoid one
+            # daemon call per icon when Files opens a large directory.
+            item = self.nodes[inode]
+            if (item.uid and item.availability and item.availability != "pending"
+                    and self.expires.get(self.inodes.get(item.parent), 0) > time.monotonic()):
+                return json.dumps({"availability": item.availability, "rule": item.rule}).encode()
+            name = b"user.halyard.status"
         if name not in (b"user.halyard.rule", b"user.halyard.availability", b"user.halyard.status"):
             raise fuse.FUSEError(errno.ENODATA)
         item = self.nodes[inode]

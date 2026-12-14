@@ -70,6 +70,12 @@ halyard
 The installer builds the pinned Proton SDK and daemon, then installs Halyard
 for your user without administrator access.
 
+### Update Halyard
+
+Select **Check for Updates…** in the app menu. Halyard checks published releases.
+For a manual installation, select **Update and Restart**. You do not need Git or Bun for updates.
+For a system package, select **Download Package**. Complete the installation in your package manager.
+
 ## Usage
 
 Open Halyard. Sign in through your browser.
@@ -78,6 +84,9 @@ Open Halyard. Sign in through your browser.
 
 Halyard connects automatically when you sign in. Select the folder icon in the toolbar
 or **Open in Files** in the app menu. Closing the window keeps the drive available.
+
+In GNOME Files, select **Halyard** in the sidebar. Right-click a file or folder to change offline access.
+The [user guide](docs/user-guide.md#offline-availability) explains the status icons and required packages.
 
 If Halyard cannot connect, follow the instructions on **Folders** and select **Try Again**.
 The drive requires FUSE 3, pyfuse3 and Trio.

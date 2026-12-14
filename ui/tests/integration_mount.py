@@ -4,12 +4,15 @@ Run under dbus-run-session with a display, pyfuse3 and /dev/fuse available.
 """
 
 import errno
+import json
+import runpy
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import Mock, patch
 
 UI = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(UI))
@@ -46,6 +49,68 @@ def respond(dialog, response):
     wait(lambda: window.get_visible_dialog() is not dialog)
 
 
+def check_sidebar(sidebar, root, cloud):
+    # Nautilus and the account can appear in either order. Repeated status
+    # signals must not add another shadow reference to the same volume.
+    account, mount, other = Mock(), Mock(), Mock()
+    account.get_path.return_value = str(root)
+    account.get_name.return_value = "Halyard"
+    account.get_status.return_value = cloud.AccountStatus.INVALID
+    mount.get_name.return_value = "Halyard Drive"
+    mount.get_root.return_value = Gio.File.new_for_path(str(root))
+    other.get_root.return_value = Gio.File.new_for_path(str(root.parent))
+    with patch.object(sidebar, "collector") as collector, patch.object(sidebar, "volumes") as volumes:
+        provider = Mock()
+        provider.get_accounts.return_value = [account]
+        collector.get_providers.return_value = [provider]
+        volumes.get_mounts.return_value = [other, mount]
+        sidebar._sync()
+        mount.shadow.assert_not_called()
+        account.get_status.return_value = cloud.AccountStatus.IDLE
+        sidebar._sync()
+        sidebar._sync()
+        mount.shadow.assert_called_once()
+        other.shadow.assert_not_called()
+        collector.get_providers.return_value = []
+        sidebar._sync()
+        mount.unshadow.assert_called_once()
+        assert sidebar.hidden is None
+
+
+def check_files_extension(path, expected):
+    import gi
+    versions = gi.Repository.get_default().enumerate_versions("Nautilus")
+    if not versions:
+        return
+    gi.require_version("Nautilus", versions[-1])
+    global extension
+    if extension is None:
+        namespace = runpy.run_path(
+            str(UI.parent / "packaging/halyard-availability.py"), run_name="halyard_availability")
+        extension = namespace["HalyardAvailability"]()
+        if extension._sidebar:
+            check_sidebar(extension._sidebar, path.parent, namespace["Cloud"])
+
+    class Item:
+        emblem = None
+
+        def get_location(self):
+            return Gio.File.new_for_path(str(path))
+
+        def add_emblem(self, emblem):
+            self.emblem = emblem
+
+    item = Item()
+    extension.update_file_info_full(None, None, None, item)
+    wait(lambda: item.emblem)
+    assert item.emblem == "emblem-halyard-" + expected
+    labels = [action.props.label for action in extension.get_file_items([item])]
+    assert "Offline Settings…" in labels
+    assert ("Free Up Space" in labels) == (expected == "offline")
+    assert extension.get_file_items([item, item]) == []
+
+
+extension = None
 Adw.init()
 messages = []
 with tempfile.TemporaryDirectory() as home:
@@ -98,6 +163,7 @@ with tempfile.TemporaryDirectory() as home:
         # change that could remove a local copy. Cancel must keep the rule.
         linked = root / "Work"
         assert os.getxattr(linked, "user.halyard.availability") == b"linked"
+        check_files_extension(linked, "offline")
         for response in ("cancel", "confirm"):
             Availability(row).inspect(linked)
             wait(window.get_visible_dialog)
@@ -111,6 +177,7 @@ with tempfile.TemporaryDirectory() as home:
         wait(lambda: messages)
         assert "free up space" in messages.pop()
         assert os.getxattr(linked, "user.halyard.rule") == b"online"
+        check_files_extension(linked, "online")
         os.setxattr(linked, "user.halyard.rule", b"confirmed-automatic")
         folder = root / "Ünicode"
         folder.mkdir()
@@ -131,8 +198,10 @@ with tempfile.TemporaryDirectory() as home:
         os.setxattr(target, "user.halyard.rule", b"automatic")
         assert os.getxattr(target, "user.halyard.availability") == b"online"
         with target.open("r+b") as stream:
-            row.disconnect_drive()
+            results = []
+            row.disconnect_drive(results.append)
             wait(lambda: messages)
+            assert results == [False]
             assert "Close all files" in messages.pop() and root.is_mount()
             stream.seek(2)
             stream.write(b"123")
@@ -142,8 +211,10 @@ with tempfile.TemporaryDirectory() as home:
         source.write_bytes(b"replacement")
         source.replace(target)
         assert target.read_bytes() == b"replacement"
-        row.disconnect_drive()
+        assert json.loads(os.getxattr(target, "user.halyard.badge"))["availability"] == "online"
+        row.disconnect_drive(results.append)
         wait(lambda: row.process is None)
+        assert results == [False, True]
         assert not root.is_mount() and not list(root.iterdir())
         assert row.banner.get_revealed()
         row.window_hidden()

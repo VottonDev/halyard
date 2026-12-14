@@ -87,11 +87,20 @@ if [ -d "$UI_DIR" ]; then
     glib-compile-schemas "$LIBEXEC_DIR/ui/halyard/data"
     install -Dm644 "$REPO_ROOT/packaging/halyard-availability.py" \
         "$DATA_HOME/nautilus-python/extensions/halyard-availability.py"
+    install -Dm644 -t "$DATA_HOME/icons/hicolor/scalable/emblems" \
+        "$UI_DIR"/halyard/data/icons/hicolor/scalable/emblems/*.svg
     if ! compgen -G '/usr/lib*/nautilus/extensions-4/libnautilus-python.so' >/dev/null &&
        ! compgen -G '/usr/lib/*/nautilus/extensions-4/libnautilus-python.so' >/dev/null; then
         for action in "Always Keep on This Device" "Free Up Space" "Offline Settings"; do
             install -Dm755 "$REPO_ROOT/packaging/nautilus-offline" \
                 "$DATA_HOME/nautilus/scripts/Halyard/$action"
+        done
+    else
+        for action in "Always Keep on This Device" "Free Up Space" "Offline Settings"; do
+            script="$DATA_HOME/nautilus/scripts/Halyard/$action"
+            if cmp -s "$script" "$REPO_ROOT/packaging/nautilus-offline"; then
+                rm "$script"
+            fi
         done
     fi
     # Installed UIs receive their version from the same manifest as the daemon.

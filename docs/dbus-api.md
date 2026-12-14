@@ -56,9 +56,7 @@ for mutations so the daemon can reject stale requests.
 | `availability` | `uid, parent, name, revision, rule, confirmed` | Updated availability. Use empty parent, name and revision for the root |
 | `stage` | `uid, revision, parent, name, truncate` (boolean flag) | `{stage, file}` with an owner-only working path. Empty UID and revision create a new working file |
 | `save` | `stage, uid, revision, parent, name` | Mount item with the saved local or Drive revision. Use this UID and revision on the next save |
-| `release` | `status` | `uid` | Availability for a listed item or the root |
-| `availability` | `uid, parent, name, revision, rule, confirmed` | Updated availability. Use empty parent, name and revision for the root |
-| `stage` | `{}`. The helper deletes a clean working copy or keeps unsaved changes |
+| `release` | `stage` | `{}`. The helper deletes a clean working copy or keeps unsaved changes |
 | `mkdir` | `parent, name` | Created mount item |
 | `rename` | `uid, revision, sourceParent, sourceName, parent, name, target, targetRevision` | Moved mount item. Parent and name describe the destination. Empty target fields mean no replacement |
 | `trash` | `uid, revision, parent, name` | `{}`. Directories must be empty |
@@ -66,6 +64,11 @@ for mutations so the daemon can reject stale requests.
 
 The `status` and `availability` operations return `{rule, availability, linked}`.
 Listed items also include these fields. The helper exposes this JSON in `user.halyard.status`.
+GNOME Files reads `user.halyard.badge` for the status icon.
+It provides `availability` and `rule` from a recent directory listing or a status request.
+The UI emits `io.github.votton.Halyard.RefreshBadges(b pendingOnly)` at `/io/github/votton/Halyard`.
+A true value refreshes pending downloads. A false value refreshes all known items after a setting change.
+
 Read `user.halyard.availability` for the state and `user.halyard.rule` for the setting.
 
 - `rule` is `automatic`, `offline` or `online`. Automatic clears the explicit rule.

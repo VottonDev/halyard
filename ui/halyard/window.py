@@ -8,6 +8,7 @@ from gi.repository import Adw, GLib, Gio, Gtk, Pango
 
 from . import __version__
 from . import daemon_control
+from .cloud_provider import DriveSidebar
 from .conflicts_view import ConflictsPage
 from .dbus_client import DaemonClient
 from .history_view import HistoryPage
@@ -20,7 +21,7 @@ from .mount_row import MountBanner
 from .photos_view import PhotosView, PhotoPreviewPage
 from .photo_transfers_view import PhotoTransfersView
 from .preferences import PreferencesDialog
-from .update_check import UPDATE_URL
+from .update_ui import Updates
 from .util import format_size, tilde_path
 
 
@@ -78,19 +79,7 @@ class HalyardWindow(Adw.ApplicationWindow):
         for handler in self._client_handlers: self._client.disconnect(handler)
 
     def show_update(self, version: str) -> None:
-        self._update_banner.set_title(f"Halyard {version} is available")
-        self._update_banner.set_revealed(True)
-
-    def _open_update(self, _banner) -> None:
-        launcher = Gtk.UriLauncher.new(UPDATE_URL)
-
-        def done(source, result):
-            try:
-                source.launch_finish(result)
-            except GLib.Error:
-                self.toast("Could not open the update page")
-
-        launcher.launch(self, None, done)
+        self._updates.offer(version)
 
     # -- construction ----------------------------------------------------
 
@@ -111,6 +100,7 @@ class HalyardWindow(Adw.ApplicationWindow):
         )
         header.pack_start(self._pause_button)
 
+        self._sidebar = DriveSidebar(self.get_application())
         self._mount = MountBanner(self.toast)
         header.pack_start(self._mount.open)
         self.connect("hide", lambda *_: self._mount.window_hidden())
@@ -128,6 +118,7 @@ class HalyardWindow(Adw.ApplicationWindow):
 
         app_section = Gio.Menu()
         app_section.append("Preferences", "win.preferences")
+        app_section.append("Check for Updates…", "win.check-updates")
         app_section.append("About Halyard", "win.about")
         menu.append_section(None, app_section)
 
@@ -150,11 +141,8 @@ class HalyardWindow(Adw.ApplicationWindow):
         header.pack_end(self._conflicts_button)
 
         toolbar.add_top_bar(header)
-        self._update_banner = Adw.Banner(
-            revealed=False, button_label="View update",
-        )
-        self._update_banner.connect("button-clicked", self._open_update)
-        toolbar.add_top_bar(self._update_banner)
+        self._updates = Updates(self)
+        toolbar.add_top_bar(self._updates.banner)
 
         self._stack = Gtk.Stack(hhomogeneous=False,
             transition_type=Gtk.StackTransitionType.CROSSFADE,
@@ -340,9 +328,13 @@ class HalyardWindow(Adw.ApplicationWindow):
     def _drive_actions(self, *_):
         self._drive_menu.remove_all()
         if self._mount.open.get_visible():
+            self._sidebar.connect_drive(self)
+            self._sidebar.update(self._status, self._summary("pairs", self._status))
             self._drive_menu.append("Open in Files", "win.open-drive")
             self._drive_menu.append("Choose Offline Files…", "win.offline-files")
             self._drive_menu.append("Disconnect Halyard Drive", "win.disconnect-drive")
+        else:
+            self._sidebar.disconnect_drive()
 
     def _show_offline_files(self, *_):
         from .availability import OfflineFiles
@@ -361,6 +353,7 @@ class HalyardWindow(Adw.ApplicationWindow):
             ("trash", lambda *_: self._show_trash(), None),
             ("preferences", lambda *_: self._show_preferences(),
              "<Primary>comma"),
+            ("check-updates", self._updates.check, None),
             ("about", lambda *_: self._show_about(), None),
             ("add-pair", lambda *_: self._open_pair_dialog(), "<Primary>n"),
             ("refresh", lambda *_: self._refresh_everything(), "F5"),
@@ -451,7 +444,8 @@ class HalyardWindow(Adw.ApplicationWindow):
                 self._transfers_view.reset()
                 self.present_home()
             else:
-                self._mount.signed_in()
+                if not self._updates.installing:
+                    self._mount.signed_in()
                 self._transfers_view.activate()
 
         status = self._status
@@ -474,7 +468,9 @@ class HalyardWindow(Adw.ApplicationWindow):
             "Resume syncing" if status.paused else "Pause syncing"
         )
 
-        self._window_title.set_subtitle(self._summary(view, status))
+        summary = self._summary(view, status)
+        self._window_title.set_subtitle(summary)
+        self._sidebar.update(status, summary)
 
         if view == "pairs":
             self._pairs_view.render(status)
@@ -795,6 +791,9 @@ class HalyardWindow(Adw.ApplicationWindow):
             self.toast("Connect Halyard Drive first.")
 
     def mount_blocks_quit(self) -> bool:
+        if self._updates.busy:
+            self.toast("Wait for the update to finish.")
+            return True
         if not self._mount.process:
             return False
         self.present_home()
@@ -803,6 +802,9 @@ class HalyardWindow(Adw.ApplicationWindow):
         return True
 
     def _on_close_request(self, _window) -> bool:
+        if self._updates.busy:
+            self.toast("Wait for the update to finish.")
+            return True
         self._save_window_state()
 
         if self._closing:

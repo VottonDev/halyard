@@ -1,4 +1,4 @@
-"""One-shot, best-effort check of Halyard's published main-branch version."""
+"""One-shot, best-effort check of Halyard's latest stable release."""
 
 from __future__ import annotations
 
@@ -7,42 +7,48 @@ import re
 from threading import Thread
 from urllib.request import Request, urlopen
 
-VERSION_URL = "https://raw.githubusercontent.com/VottonDev/halyard/main/daemon/package.json"
-UPDATE_URL = "https://github.com/VottonDev/halyard#install"
+VERSION_URL = "https://api.github.com/repos/VottonDev/halyard/releases/latest"
+UPDATE_URL = "https://github.com/VottonDev/halyard/releases"
 _MAX_BYTES = 65536
 
 
 def parse_version(value: object) -> tuple[int, int, int] | None:
     """Accept only Halyard's stable major.minor.patch version format."""
-    if not isinstance(value, str) or not re.fullmatch(
+    if not isinstance(value, str) or len(value) > 40 or not re.fullmatch(
         r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value
     ):
         return None
     return tuple(int(part) for part in value.split("."))
 
 
-def fetch_newer_version(current: str) -> str | None:
-    """Return a newer version, or nothing on offline/invalid responses."""
+def latest_release(current):
+    request = Request(VERSION_URL, headers={"User-Agent": f"Halyard/{current}"})
+    with urlopen(request, timeout=5) as response:
+        if not response.geturl().startswith("https://"):
+            raise ValueError("Insecure redirect.")
+        payload = response.read(_MAX_BYTES + 1)
+    if len(payload) > _MAX_BYTES:
+        raise ValueError("Release metadata is too large.")
+    data = json.loads(payload)
+    if (not isinstance(data, dict) or data.get("draft") is not False
+            or data.get("prerelease") is not False or not isinstance(data.get("tag_name"), str)
+            or not data["tag_name"].startswith("v") or not parse_version(data["tag_name"][1:])):
+        raise ValueError("Invalid release.")
+    return data["tag_name"][1:], data.get("assets", [])
+
+
+def fetch_newer_version(current: str, *, quiet=True) -> str | None:
+    """Startup checks are silent. Manual checks report connection errors."""
     installed = parse_version(current)
     if installed is None:
         return None
     try:
-        request = Request(VERSION_URL, headers={"User-Agent": f"Halyard/{current}"})
-        with urlopen(request, timeout=5) as response:
-            payload = response.read(_MAX_BYTES + 1)
-        if len(payload) > _MAX_BYTES:
-            return None
-        data = json.loads(payload)
-        if not isinstance(data, dict) or data.get("name") != "halyard-daemon":
-            return None
-        version = data.get("version")
-        published = parse_version(version)
-        if published is not None and published > installed:
+        version, _ = latest_release(current)
+        if parse_version(version) > installed:
             return version
     except Exception:
-        # This optional hint must never turn network or parsing failures into
-        # startup errors. No account information is sent or logged.
-        pass
+        if not quiet:
+            raise
     return None
 
 

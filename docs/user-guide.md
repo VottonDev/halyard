@@ -2,6 +2,19 @@
 
 [Back to the README](../README.md)
 
+## Update Halyard
+
+Halyard checks for a stable release when the application starts.
+To check again, open the app menu and select **Check for Updates…**.
+Select **Release Notes** to read about the changes.
+
+- For a manual installation, save your work. Close files in Halyard Drive and wait for sync to finish.
+  Select **Update and Restart**. Halyard checks the download and restarts the user service.
+  It reconnects the drive when the application opens.
+- For a system installation, select **Download Package**.
+  Halyard saves the package in **Downloads**. Use your package manager to install it.
+- If you run the UI directly from a checkout, Halyard opens the release page.
+
 ## Mounting My Files
 
 Halyard Drive shows **My Files** in one place. If you already
@@ -76,9 +89,20 @@ Use the mount to edit them. The first selection can take time while Halyard list
 A file that is still downloading needs a connection. Offline browsing uses saved folder information.
 If a folder does not appear, reconnect and open it once.
 
-In GNOME Files, right-click one item in Halyard Drive.
-Select **Always Keep on This Device**, **Free Up Space** or **Offline Settings…**.
-This menu needs `nautilus-python` on Arch or `python3-nautilus` on Debian and Ubuntu.
+In GNOME Files, select **Halyard** in the sidebar.
+Right-click **Halyard** and select **Choose Offline Files…** to browse the drive.
+The sidebar entry needs a compatible version of `libcloudproviders` with Python bindings.
+
+| Icon | Meaning |
+| --- | --- |
+| Blue cloud | Online only. Open the file to download it. |
+| Green check | Available offline. Halyard can use a copy in a synced folder. |
+| Amber clock | The download is pending. |
+
+Right-click a file or folder in Halyard Drive.
+Select **Always Keep on This Device** or **Free Up Space**.
+Select **Offline Settings…** to check the current setting or use the parent folder setting.
+The icons and menu need `nautilus-python` on Arch or `python3-nautilus` on Debian and Ubuntu.
 Restart Files after installation. A manual installation without the extension provides
 **Scripts** → **Halyard** with the same commands.
 
@@ -262,6 +286,8 @@ rm -f ~/.config/systemd/user/halyard-daemon.service \
       "$HOME/.local/share/nautilus/scripts/Halyard/Always Keep on This Device" \
       "$HOME/.local/share/nautilus/scripts/Halyard/Free Up Space" \
       "$HOME/.local/share/nautilus/scripts/Halyard/Offline Settings" \
+      ~/.local/share/icons/hicolor/scalable/emblems/emblem-halyard-*.svg \
+      ~/.local/share/icons/hicolor/scalable/apps/io.github.votton.Halyard.svg \
       ~/.local/bin/halyard \
       ~/.local/share/applications/io.github.votton.Halyard.desktop
 rm -rf ~/.local/lib/halyard ~/.local/share/doc/halyard

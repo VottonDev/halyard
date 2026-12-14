@@ -15,8 +15,8 @@ Depends: ${misc:Depends}, nodejs (>= 22.13), python3, python3-gi,
  dbus-user-session, gnome-keyring, xdg-desktop-portal, ca-certificates,
  libgtk-4-1 (>= 4.19.2) | libgtk-4-media-gstreamer,
  gstreamer1.0-plugins-base, gstreamer1.0-plugins-good
-Recommends: fuse3, python3-pyfuse3, python3-trio, systemd, gstreamer1.0-libav
-Suggests: xdg-desktop-portal-gnome, python3-nautilus
+Recommends: python3-nautilus, gir1.2-cloudproviders-0.3, fuse3, python3-pyfuse3, python3-trio, systemd, gstreamer1.0-libav
+Suggests: xdg-desktop-portal-gnome
 Description: unofficial two-way Proton Drive sync client for GNOME
  Halyard keeps paired local and Proton Drive folders in sync, preserves both
  copies when changes conflict, and provides a GTK interface for folders,

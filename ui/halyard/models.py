@@ -622,7 +622,7 @@ class MountItem:
     size: int = 0
     mtime: float = 0
     rule: str = "automatic"
-    availability: str = "online"
+    availability: str | None = None
     linked: bool = False
 
     @classmethod
