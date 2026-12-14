@@ -18,15 +18,22 @@ class HalyardAvailability(GObject.GObject, Nautilus.MenuProvider):
         name = item.get_location().get_path()
         if not name or not Path(name).is_relative_to(Path.home() / "Halyard Drive"):
             return []
-        menu = Nautilus.MenuItem(
-            name="Halyard::availability", label="Offline Availability…",
-            tip="Choose which files Halyard keeps on this computer")
-        menu.connect("activate", self._activate, name)
-        return [menu]
+        result = []
+        for action, label, tip in (
+            ("keep-offline", "Always Keep on This Device", "Download and keep a local copy"),
+            ("free-space", "Free Up Space", "Keep this in Proton Drive and download it when needed"),
+            ("availability", "Offline Settings…", "Check offline access or use the folder setting"),
+        ):
+            menu = Nautilus.MenuItem(name=f"Halyard::{action}", label=label, tip=tip)
+            menu.connect("activate", self._activate, action, name)
+            result.append(menu)
+        return result
 
-    def _activate(self, _item, name):
-        # No filesystem requests on the file manager's main thread.
+    def _activate(self, _item, action, name):
+        # File operations and confirmation belong to Halyard.
         connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-        actions = Gio.DBusActionGroup.get(
-            connection, "io.github.votton.Halyard", "/io/github/votton/Halyard")
-        actions.activate_action("availability", GLib.Variant("s", name))
+        connection.call(
+            "io.github.votton.Halyard", "/io/github/votton/Halyard",
+            "org.gtk.Actions", "Activate",
+            GLib.Variant("(sava{sv})", (action, [GLib.Variant("s", name)], {})),
+            None, Gio.DBusCallFlags.NO_AUTO_START, 5000, None, None)

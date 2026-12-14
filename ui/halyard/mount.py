@@ -22,7 +22,7 @@ try:
     import trio
 except ImportError:
     if __name__ == "__main__":
-        print("Install FUSE 3, pyfuse3 and Trio to mount Halyard Drive.", flush=True)
+        print("Install FUSE 3, pyfuse3 and Trio to connect Halyard Drive.", flush=True)
         sys.exit(1)
     raise
 
@@ -455,7 +455,7 @@ class Drive(fuse.Operations):
 async def serve():
     directory = Path.home() / "Halyard Drive"
     if directory.is_symlink() or os.path.ismount(directory):
-        raise ValueError(f"{directory} is a link or already mounted.")
+        raise ValueError("Check that ~/Halyard Drive is a regular folder and is not already connected.")
     # Check pair overlap in the daemon before creating a missing directory.
     # A missing pair root must stay missing until its owner restores it.
     lock = None
@@ -487,8 +487,10 @@ async def serve():
         directory.mkdir(mode=0o700, exist_ok=True)
         lock = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if os.fstat(lock).st_uid != os.getuid() or os.listdir(lock) or os.path.ismount(directory):
-            raise ValueError(f"{directory} must be empty, unmounted and owned by you.")
+        if os.fstat(lock).st_uid != os.getuid() or os.path.ismount(directory):
+            raise ValueError("Check that you own ~/Halyard Drive and that it is not already connected.")
+        if os.listdir(lock):
+            raise ValueError("Move the files in ~/Halyard Drive to a safe location, then try again.")
         fuse.init(drive, str(directory), set(fuse.default_options) |
                   {"fsname=Halyard Drive", "nodev", "nosuid", "noexec", "auto_unmount"})
         try:

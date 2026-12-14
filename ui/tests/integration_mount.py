@@ -16,9 +16,8 @@ sys.path.insert(0, str(UI))
 os.environ.update(PYTHONPATH=str(UI), HALYARD_BUS_NAME="io.github.votton.Halyard.MockDaemon",
                   GSETTINGS_BACKEND="memory")
 
-from halyard.mount_row import MountRow
-from halyard.availability import Availability, _access
-from halyard.main import _FallbackSettings
+from halyard.mount_row import MountBanner
+from halyard.availability import Availability, OfflineFiles, _access
 from halyard.dbus_client import BUS_NAME, INTERFACE, OBJECT_PATH
 from gi.repository import Adw, Gio, GLib, Gtk
 
@@ -53,12 +52,11 @@ with tempfile.TemporaryDirectory() as home:
     os.environ["HOME"] = home
     daemon = subprocess.Popen([sys.executable, str(UI / "tests/mock_daemon.py"),
                                "--logged-in", "--no-activity", "--quiet"])
-    settings = _FallbackSettings()
-    settings.set_boolean("mount-at-startup", True)
-    row = MountRow(messages.append, settings)
+    row = MountBanner(messages.append)
     window = Adw.Window(default_width=600, default_height=480)
-    rows = Gtk.ListBox()
-    rows.append(row)
+    rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    rows.append(row.banner)
+    rows.append(row.open)
     window.set_content(rows)
     window.present()
     root = Path(home) / "Halyard Drive"
@@ -69,14 +67,31 @@ with tempfile.TemporaryDirectory() as home:
         root.mkdir()
         occupied = root / "local"
         occupied.write_text("keep")
-        row.toggle.emit("clicked")
-        wait(lambda: row.process is None and messages)
+        row.signed_in()
+        wait(lambda: row.process is None and row.banner.get_revealed())
+        assert row.banner.get_button_label() == "Try Again"
         assert not root.is_mount() and occupied.read_text() == "keep"
         occupied.unlink()
         messages.clear()
-        row.signed_in()
+        row.banner.emit("button-clicked")
         wait(row.open.get_visible)
-        assert root.is_mount()
+        assert row.banner.get_button_label() == "Open in Files"
+        row.window_hidden()
+        assert not row.banner.get_revealed() and root.is_mount()
+        row.window_shown()
+        assert not row.banner.get_revealed()
+        browser = OfflineFiles(row)
+        browser.present(window)
+        wait(lambda: any(isinstance(w, Adw.ActionRow) and w.get_title() == "Work"
+                         for w in descendants(browser)))
+        work = next(w for w in descendants(browser) if isinstance(w, Adw.ActionRow) and w.get_title() == "Work")
+        assert "Available offline" in work.get_subtitle()
+        work.emit("activated")
+        wait(lambda: browser.path == root / "Work" and browser.back.get_visible())
+        browser.back.emit("clicked")
+        wait(lambda: browser.path == root)
+        browser.close()
+        wait(lambda: not window.get_visible_dialog())
         original = set(root.iterdir())
 
         # A linked folder must require an explicit confirmation before a
@@ -87,15 +102,14 @@ with tempfile.TemporaryDirectory() as home:
             Availability(row).inspect(linked)
             wait(window.get_visible_dialog)
             dialog = window.get_visible_dialog()
-            next(w for w in descendants(dialog) if isinstance(w, Adw.ComboRow)).set_selected(2)
-            respond(dialog, "apply")
+            respond(dialog, "online")
             wait(window.get_visible_dialog)
             warning = window.get_visible_dialog()
             assert "remove local copies" in warning.get_body()
             assert os.getxattr(linked, "user.halyard.rule") == b"automatic"
             respond(warning, response)
         wait(lambda: messages)
-        assert messages.pop() == "Offline setting saved."
+        assert "free up space" in messages.pop()
         assert os.getxattr(linked, "user.halyard.rule") == b"online"
         os.setxattr(linked, "user.halyard.rule", b"confirmed-automatic")
         folder = root / "Ünicode"
@@ -117,7 +131,7 @@ with tempfile.TemporaryDirectory() as home:
         os.setxattr(target, "user.halyard.rule", b"automatic")
         assert os.getxattr(target, "user.halyard.availability") == b"online"
         with target.open("r+b") as stream:
-            row.toggle.emit("clicked")
+            row.disconnect_drive()
             wait(lambda: messages)
             assert "Close all files" in messages.pop() and root.is_mount()
             stream.seek(2)
@@ -128,15 +142,15 @@ with tempfile.TemporaryDirectory() as home:
         source.write_bytes(b"replacement")
         source.replace(target)
         assert target.read_bytes() == b"replacement"
-        row.toggle.emit("clicked")
+        row.disconnect_drive()
         wait(lambda: row.process is None)
         assert not root.is_mount() and not list(root.iterdir())
-        row.activate_action("mount.auto", None)
-        assert not settings.get_boolean("mount-at-startup")
-        row.signed_in()
-        assert row.process is None
-        row.toggle.emit("clicked")
+        assert row.banner.get_revealed()
+        row.window_hidden()
+        assert not row.banner.get_revealed()
+        row.window_shown()
         wait(row.open.get_visible)
+        assert not row.banner.get_revealed()
         assert target.read_bytes() == b"replacement"
         assert os.getxattr(folder, "user.halyard.rule") == b"online"
         assert os.getxattr(root, "user.halyard.rule") == b"offline"

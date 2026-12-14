@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from gi.repository import Adw, GLib, Gio, Gtk
+from gi.repository import Adw, GLib, Gio, Gtk, Pango
 
 from . import __version__
 from . import daemon_control
@@ -16,7 +16,7 @@ from .login_view import LoginView
 from .models import STATUS_ERROR, STATUS_SETUP, Pair, Status
 from .pair_dialog import PairDialog
 from .pairs_view import PairsView
-from .mount_row import MountRow
+from .mount_row import MountBanner
 from .photos_view import PhotosView, PhotoPreviewPage
 from .photo_transfers_view import PhotoTransfersView
 from .preferences import PreferencesDialog
@@ -111,14 +111,14 @@ class HalyardWindow(Adw.ApplicationWindow):
         )
         header.pack_start(self._pause_button)
 
-        self._add_button = Gtk.Button(
-            icon_name="list-add-symbolic",
-            tooltip_text="Add folder pair",
-        )
-        self._add_button.connect("clicked", lambda *_: self._open_pair_dialog())
-        header.pack_start(self._add_button)
-
+        self._mount = MountBanner(self.toast)
+        header.pack_start(self._mount.open)
+        self.connect("hide", lambda *_: self._mount.window_hidden())
+        self.connect("show", lambda *_: self._mount.window_shown())
         menu = Gio.Menu()
+        self._drive_menu = Gio.Menu()
+        menu.append_section(None, self._drive_menu)
+        self._mount.open.connect("notify::visible", self._drive_actions)
 
         sync_section = Gio.Menu()
         sync_section.append("Sync all now", "win.sync-all")
@@ -156,7 +156,7 @@ class HalyardWindow(Adw.ApplicationWindow):
         self._update_banner.connect("button-clicked", self._open_update)
         toolbar.add_top_bar(self._update_banner)
 
-        self._stack = Gtk.Stack(
+        self._stack = Gtk.Stack(hhomogeneous=False,
             transition_type=Gtk.StackTransitionType.CROSSFADE,
             vexpand=True,
         )
@@ -170,12 +170,7 @@ class HalyardWindow(Adw.ApplicationWindow):
         self._stack.add_named(self._login_view, "login")
 
         self._pairs_view = PairsView()
-        self._mount = MountRow(self.toast, self._settings)
-        mount_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE,
-                                 margin_top=12, margin_start=18, margin_end=18)
-        mount_list.add_css_class("boxed-list")
-        mount_list.append(self._mount)
-        self._pairs_view.prepend(mount_list)
+        self._pairs_view.prepend(self._mount.banner)
         self._pairs_view.connect("add-requested",
                                  lambda *_: self._open_pair_dialog())
         self._pairs_view.connect("edit-requested", self._on_edit_pair)
@@ -188,7 +183,7 @@ class HalyardWindow(Adw.ApplicationWindow):
         )
         self._pairs_view.connect("remove-requested", self._on_remove_pair)
         self._pairs_view.connect("enabled-toggled", self._on_toggle_pair)
-        self._views = Adw.ViewStack(vexpand=True)
+        self._views = Adw.ViewStack(vexpand=True, hhomogeneous=False)
         self._views.add_titled_with_icon(self._pairs_view, "folders", "Folders", "folder-symbolic")
         self._photos_view = PhotosView(self._client, self, self._settings)
         self._views.add_titled_with_icon(self._photos_view, "photos", "Photos", "image-x-generic-symbolic")
@@ -208,7 +203,7 @@ class HalyardWindow(Adw.ApplicationWindow):
         self._switcher_bar = Adw.ViewSwitcherBar(stack=self._views)
         toolbar.add_bottom_bar(self._switcher_bar)
         self._transfer_bar = Gtk.ActionBar(revealed=False)
-        self._transfer_label = Gtk.Label(xalign=0)
+        self._transfer_label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
         self._transfer_bar.pack_start(self._transfer_label)
         activity_button = Gtk.Button(label="View activity")
         activity_button.connect("clicked", lambda *_: self._show_photo_transfers())
@@ -342,8 +337,24 @@ class HalyardWindow(Adw.ApplicationWindow):
         else:
             daemon_control.start(finished)
 
+    def _drive_actions(self, *_):
+        self._drive_menu.remove_all()
+        if self._mount.open.get_visible():
+            self._drive_menu.append("Open in Files", "win.open-drive")
+            self._drive_menu.append("Choose Offline Files…", "win.offline-files")
+            self._drive_menu.append("Disconnect Halyard Drive", "win.disconnect-drive")
+
+    def _show_offline_files(self, *_):
+        from .availability import OfflineFiles
+
+        if self._mount.open.get_visible():
+            OfflineFiles(self._mount).present(self)
+
     def _install_actions(self) -> None:
         for name, handler, accel in (
+            ("open-drive", self._mount.open_files, None),
+            ("offline-files", self._show_offline_files, None),
+            ("disconnect-drive", lambda *_: self._mount.disconnect_drive(), None),
             ("sync-all", self._on_sync_all, None),
             ("activity", lambda *_: self._show_history(), "<Primary>h"),
             ("conflicts", lambda *_: self._show_conflicts(), None),
@@ -430,7 +441,6 @@ class HalyardWindow(Adw.ApplicationWindow):
 
         show_controls = view == "pairs"
         self._pause_button.set_visible(show_controls)
-        self._add_button.set_visible(show_controls)
         self._update_navigation(show_controls)
         if self._last_account_state != self._account_logged_in:
             self._last_account_state = self._account_logged_in
@@ -446,7 +456,7 @@ class HalyardWindow(Adw.ApplicationWindow):
 
         status = self._status
         conflicts = status.total_conflicts
-        self._conflicts_button.set_visible(show_controls and conflicts > 0)
+        self._conflicts_button.set_visible(show_controls and not self._narrow and conflicts > 0)
         if conflicts:
             noun = "file needs" if conflicts == 1 else "files need"
             self._conflicts_button.set_tooltip_text(
@@ -468,9 +478,8 @@ class HalyardWindow(Adw.ApplicationWindow):
 
         if view == "pairs":
             self._pairs_view.render(status)
-            self._mount.set_tooltip_text(status.storage_error)
-            if self._mount.open.get_visible():
-                self._mount.set_subtitle(status.storage_error or "~/Halyard Drive · Choose what to keep offline")
+            self._pairs_view.storage.set_revealed(bool(status.storage_error))
+            self._pairs_view.storage.set_title(status.storage_error or "")
 
         if conflicts != self._last_conflict_count:
             self._last_conflict_count = conflicts
@@ -535,8 +544,8 @@ class HalyardWindow(Adw.ApplicationWindow):
         dialog.connect(
             "saved",
             lambda *_: (
-                self.toast("Folder pair saved" if pair
-                           else "Folder pair added"),
+                self.toast("Sync settings saved" if pair
+                           else "Folder added"),
                 self._refresh_everything(),
             ),
         )
@@ -677,14 +686,15 @@ class HalyardWindow(Adw.ApplicationWindow):
 
     def _set_narrow(self, narrow):
         self._narrow = narrow
+        self._pairs_view.set_narrow(narrow)
         self._update_navigation(self.account_logged_in)
 
     def _update_navigation(self, signed_in):
         self._header.set_title_widget(self._switcher if signed_in and not self._narrow else self._window_title)
         self._switcher_bar.set_reveal(signed_in and self._narrow)
         folders = signed_in and self._views.get_visible_child_name() == "folders"
-        self._add_button.set_visible(folders)
         self._pause_button.set_visible(folders)
+        self._conflicts_button.set_visible(signed_in and not self._narrow and self._status.total_conflicts > 0)
 
     def _on_main_tab(self, *_):
         self._update_navigation(self.account_logged_in)
@@ -776,17 +786,20 @@ class HalyardWindow(Adw.ApplicationWindow):
         """A tray changes what closing the window means, so it is shown."""
         self._tray_available = available
 
-    def show_availability(self, path):
+    def show_availability(self, path, rule=None):
         from .availability import Availability
 
-        Availability(self._mount).inspect(path)
+        if self._mount.open.get_visible():
+            Availability(self._mount).inspect(path, rule)
+        else:
+            self.toast("Connect Halyard Drive first.")
 
     def mount_blocks_quit(self) -> bool:
         if not self._mount.process:
             return False
         self.present_home()
         self.present()
-        self.toast("Unmount Halyard Drive before you quit Halyard.")
+        self.toast("Disconnect Halyard Drive before you quit Halyard.")
         return True
 
     def _on_close_request(self, _window) -> bool:
@@ -822,7 +835,7 @@ class HalyardWindow(Adw.ApplicationWindow):
                     "progress.")
 
         if self._mount.process:
-            body += "\n\nHalyard Drive stays mounted. Open Halyard again to unmount it."
+            body += "\n\nHalyard Drive stays available in Files."
         dialog = Adw.AlertDialog(heading="Halyard keeps syncing", body=body)
         if not self._mount.process:
             dialog.add_response("stop", "Stop syncing too")

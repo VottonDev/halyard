@@ -87,9 +87,12 @@ if [ -d "$UI_DIR" ]; then
     glib-compile-schemas "$LIBEXEC_DIR/ui/halyard/data"
     install -Dm644 "$REPO_ROOT/packaging/halyard-availability.py" \
         "$DATA_HOME/nautilus-python/extensions/halyard-availability.py"
-    if ! python3 -c 'import gi; gi.require_version("Nautilus", "4.0")' 2>/dev/null; then
-        install -Dm755 "$REPO_ROOT/packaging/nautilus-offline" \
-            "$DATA_HOME/nautilus/scripts/Halyard Offline Availability"
+    if ! compgen -G '/usr/lib*/nautilus/extensions-4/libnautilus-python.so' >/dev/null &&
+       ! compgen -G '/usr/lib/*/nautilus/extensions-4/libnautilus-python.so' >/dev/null; then
+        for action in "Always Keep on This Device" "Free Up Space" "Offline Settings"; do
+            install -Dm755 "$REPO_ROOT/packaging/nautilus-offline" \
+                "$DATA_HOME/nautilus/scripts/Halyard/$action"
+        done
     fi
     # Installed UIs receive their version from the same manifest as the daemon.
     node -e 'const fs = require("node:fs"); const pkg = require(process.argv[1]);

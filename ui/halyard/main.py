@@ -28,7 +28,6 @@ SETTINGS_DEFAULTS = {
     "window-maximized": False,
     "close-notice-shown": False,
     "autostart": False,
-    "mount-at-startup": True,
 }
 
 
@@ -112,9 +111,11 @@ class HalyardApplication(Adw.Application):
         show_action = Gio.SimpleAction.new("show-window", None)
         show_action.connect("activate", lambda *_: self.activate())
         self.add_action(show_action)
-        availability = Gio.SimpleAction.new("availability", GLib.VariantType.new("s"))
-        availability.connect("activate", self._show_availability)
-        self.add_action(availability)
+        for name, rule in (("availability", None), ("keep-offline", "offline"),
+                           ("free-space", "online"), ("use-folder-setting", "automatic")):
+            action = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
+            action.connect("activate", self._show_availability, rule)
+            self.add_action(action)
 
         self._client.connect("notification", self._on_notification)
         self._client.connect("status-changed", self._on_status_changed)
@@ -122,13 +123,13 @@ class HalyardApplication(Adw.Application):
         self._client.start()
         self._start_tray()
 
-    def _show_availability(self, _action, parameter):
+    def _show_availability(self, _action, parameter, rule):
         from pathlib import Path
 
         path = Path(parameter.get_string())
         if self._window and path.is_relative_to(Path.home() / "Halyard Drive") and ".." not in path.parts:
             self.activate()
-            self._window.show_availability(path)
+            self._window.show_availability(path, rule)
 
     def do_activate(self) -> None:
         if self._window is None:

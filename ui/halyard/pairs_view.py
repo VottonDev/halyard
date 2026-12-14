@@ -92,7 +92,7 @@ class PairRow(Adw.ActionRow):
         suffix.append(self._progress)
 
         self._switch = Gtk.Switch(valign=Gtk.Align.CENTER)
-        self._switch.set_tooltip_text("Sync this folder pair")
+        self._switch.set_tooltip_text("Sync this folder")
         self._switch.connect("notify::active", self._on_switch_toggled)
         suffix.append(self._switch)
 
@@ -100,13 +100,13 @@ class PairRow(Adw.ActionRow):
         menu.append("Sync now", "row.sync")
         menu.append("Recent activity", "row.history")
         menu.append("Edit…", "row.edit")
-        menu.append("Remove…", "row.remove")
+        menu.append("Stop syncing…", "row.remove")
 
         self._menu_button = Gtk.MenuButton(
             icon_name="view-more-symbolic",
             valign=Gtk.Align.CENTER,
             menu_model=menu,
-            tooltip_text="Folder pair options",
+            tooltip_text="Folder options",
         )
         self._menu_button.add_css_class("flat")
         suffix.append(self._menu_button)
@@ -187,7 +187,10 @@ class PairRow(Adw.ActionRow):
             )
 
     def _subtitle(self, pair: Pair, activity: Activity | None) -> str:
-        paths = f"{tilde_path(pair.local_path)}  ⇄  {pair.remote_path}"
+        # Keep the full paths in the tooltip and edit dialog.
+        paths = tilde_path(pair.local_path)
+        if pair.remote_path.strip("/") != os.path.basename(pair.local_path.rstrip("/")):
+            paths += f"  ⇄  {pair.remote_path}"
 
         if not pair.enabled:
             bits = ["Syncing turned off"]
@@ -224,6 +227,8 @@ class PairRow(Adw.ActionRow):
             noun = "conflict" if pair.stats.conflicts == 1 else "conflicts"
             bits.append(f"{pair.stats.conflicts} {noun}")
         bits.extend(exclusion_summary(pair))
+        if paths == "~/" + os.path.basename(pair.local_path.rstrip("/")):
+            return " · ".join(bits)
         return f"{paths}\n" + " · ".join(bits)
 
     def _on_switch_toggled(self, switch, _param) -> None:
@@ -266,59 +271,38 @@ class PairsView(Gtk.Box):
         )
         self.append(self._conflict_banner)
 
-        self._stack = Gtk.Stack(
-            transition_type=Gtk.StackTransitionType.CROSSFADE,
-            vexpand=True,
-        )
-        self.append(self._stack)
+        self.storage = Adw.Banner(title="", revealed=False, use_markup=False)
+        self.append(self.storage)
 
-        # Empty state
-        empty = Adw.StatusPage(
-            icon_name="folder-symbolic",
-            title="No folders synced yet",
-            description=("Choose a folder on this computer and a folder in "
-                         "Proton Drive. Halyard syncs additions, edits and "
-                         "deletions between them."),
-        )
-        add_button = Gtk.Button(label="Add folder pair", halign=Gtk.Align.CENTER)
-        add_button.add_css_class("suggested-action")
-        add_button.add_css_class("pill")
-        add_button.connect("clicked", lambda *_: self.emit("add-requested"))
-        empty.set_child(add_button)
-        self._stack.add_named(empty, "empty")
-
-        # Populated state
-        page = Adw.PreferencesPage()
+        page = Adw.PreferencesPage(vexpand=True)
+        self.append(page)
         self._group = Adw.PreferencesGroup(
-            title="Folder pairs",
-            description="Each pair syncs in both directions.",
+            title="Synced folders",
+            description="Changes sync both ways with Proton Drive.",
         )
-        add_icon_button = Gtk.Button(
-            icon_name="list-add-symbolic",
-            tooltip_text="Add folder pair",
-            valign=Gtk.Align.CENTER,
-        )
-        add_icon_button.add_css_class("flat")
-        add_icon_button.connect("clicked", lambda *_: self.emit("add-requested"))
-        self._group.set_header_suffix(add_icon_button)
+        add = Gtk.Button(label="Add folder", valign=Gtk.Align.CENTER)
+        add.connect("clicked", lambda *_: self.emit("add-requested"))
+        self._add = add
+        self._group.set_header_suffix(add)
+        self._empty = Adw.ActionRow(
+            title="Sync a folder from this computer",
+            subtitle="Keep a folder such as Documents in its usual location.",
+            activatable=True)
+        self._empty.add_prefix(Gtk.Image(icon_name="folder-new-symbolic"))
+        self._empty.connect("activated", lambda *_: self.emit("add-requested"))
+        self._group.add(self._empty)
         page.add(self._group)
 
-        footer_group = Adw.PreferencesGroup()
-        footer = Gtk.Label(
-            label=("Halyard keeps syncing in the background after you close "
-                   "this window."),
-            wrap=True,
-            justify=Gtk.Justification.CENTER,
-        )
-        footer.add_css_class("dim-label")
-        footer.add_css_class("caption")
-        footer_group.add(footer)
-        page.add(footer_group)
-
-        self._stack.add_named(page, "list")
-        self._stack.set_visible_child_name("empty")
-
     # -- rendering -------------------------------------------------------
+
+    def set_narrow(self, narrow):
+        if narrow:
+            self._add.set_icon_name("list-add-symbolic")
+            self._add.set_tooltip_text("Add folder")
+            self._group.set_description(None)
+        else:
+            self._add.set_label("Add folder")
+            self._group.set_description("Changes sync both ways with Proton Drive.")
 
     def render(self, status: Status) -> None:
         pairs = list(status.pairs)
@@ -328,19 +312,11 @@ class PairsView(Gtk.Box):
         if conflicts:
             noun = "file needs" if conflicts == 1 else "files need"
             self._conflict_banner.set_title(
-                f"{conflicts} {noun} your attention. Review the conflicts for details."
+                f"{conflicts} {noun} your attention."
             )
         self._conflict_banner.set_revealed(bool(conflicts))
 
-        if not pairs:
-            self._stack.set_visible_child_name("empty")
-            for row in self._rows.values():
-                self._group.remove(row)
-            self._rows.clear()
-            return
-
-        self._stack.set_visible_child_name("list")
-
+        self._empty.set_visible(not pairs)
         seen = set()
         for index, pair in enumerate(pairs):
             seen.add(pair.id)

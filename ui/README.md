@@ -80,7 +80,7 @@ halyard/
   window.py         main window, header bar, navigation, global state
   login_view.py     signed-out screen and the browser sign-in hand-off
   pairs_view.py     folder pair list, per-row status and actions
-  mount_row.py      Mount, Open and Unmount controls
+  mount_row.py      Automatic connection and recovery banner
   mount.py          FUSE helper for My Files
   availability.py   Offline settings and confirmation for paired folders
   photos_view.py    lazy gallery, albums, previews and upload/download dialogs
@@ -171,7 +171,8 @@ dbus-run-session -- python3 ui/tests/integration_mount.py
 ```
 
 The test uses the GTK controls to mount and unmount **My Files**.
-It checks nested availability rules, confirmation and startup settings.
+It checks nested availability rules, confirmation and automatic connection.
+It also checks retry and banner dismissal.
 It checks edits, moves, file replacement and recovery after sign-out.
 
 ## Conflict choices

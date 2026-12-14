@@ -76,24 +76,23 @@ Open Halyard. Sign in through your browser.
 
 ### Work in GNOME Files
 
-1. Open **Folders**.
-2. If Halyard Drive is disconnected, select **Mount**.
-3. Select **Open** to browse `~/Halyard Drive`.
+Halyard connects automatically when you sign in. Select the folder icon in the toolbar
+or **Open in Files** in the app menu. Closing the window keeps the drive available.
 
-The mount requires FUSE 3, pyfuse3 and Trio. Halyard mounts My Files when
-you start the app. Closing the window keeps the drive available.
+If Halyard cannot connect, follow the instructions on **Folders** and select **Try Again**.
+The drive requires FUSE 3, pyfuse3 and Trio.
 
 ### Choose what to keep offline
 
-Open the menu beside **Halyard Drive**. Choose a file, a folder or **Entire Drive**.
-Select **Always available offline**, **Online only** or **Automatic**.
-Automatic uses the parent folder’s setting. A paired folder has its own settings.
+Open the app menu and select **Choose Offline Files…**. Browse to a file or folder.
+Select **Keep Offline** to use it without an internet connection.
+Select **Free Up Space** to keep the file online.
 
 See [Offline availability](docs/user-guide.md#offline-availability) for nested exceptions and local file removal.
 
 ### Sync an existing computer folder
 
-1. Select **+** to pair a local folder with a folder in Proton Drive.
+1. Select **Add folder** to pair a local folder with a folder in Proton Drive.
 2. Sync starts automatically. Check **Activity** for transfers and select
    **Conflicts** from the app menu to review conflicting changes.
 

@@ -21,9 +21,13 @@ You can keep other files offline without creating a folder pair.
 
 ### Open My Files
 
-1. In Halyard, open **Folders**.
-2. If Halyard Drive is disconnected, select **Mount**.
-3. Select **Open**. GNOME Files opens `~/Halyard Drive`.
+Halyard connects to My Files automatically when you sign in.
+Select the folder icon in the toolbar or **Open in Files** in the app menu.
+GNOME Files opens `~/Halyard Drive`.
+
+If Halyard cannot connect, open **Folders**. Follow the instructions in the banner.
+Select **Try Again**. When the drive is ready, select **Open in Files**.
+Closing the window clears the banner and keeps the drive connected.
 
 You can also open this path in other applications. The mount shows files
 and folders in **My Files**. It excludes **Shared with me**, **Photos**,
@@ -42,29 +46,27 @@ Pausing sync delays these transfers. You can still edit online files directly.
 
 ### Offline availability
 
-1. Open the menu beside **Halyard Drive** on **Folders**.
-2. Select **Choose a File…**, **Choose a Folder…** or **Entire Drive…**.
-3. Select a setting and then select **Apply**.
-4. For a paired folder, read the warning before you approve local file removal.
-5. Wait for downloads to finish before you disconnect.
+1. Select **Choose Offline Files…** in the app menu.
+2. Open a folder to see its contents. A check mark shows which items you can use offline.
+3. Select **Keep Offline** to download a file or folder. Select **Free Up Space** to keep it online.
+4. Read the warning before you approve local file removal.
+5. Wait for downloads to finish before you disconnect. Use the refresh button to check progress.
 
-| Setting | What happens |
-|---|---|
-| **Automatic** | Use the parent folder’s setting. My Files defaults to online access. Each paired folder defaults to offline access. |
-| **Always available offline** | Download a local copy and keep it up to date. |
-| **Online only** | Delete verified local copies after sync. Keep the files on Drive. |
+The **Entire drive** row sets the default for My Files.
+Existing synced folders keep their own settings.
+Use the undo button beside a selection to use the parent folder’s setting again.
 
-For example, pair Documents with `~/Documents`. Set Archives inside Documents to **Online only**.
-Select **Always available offline** for Important.pdf inside Archives.
+For example, sync Documents with `~/Documents`. Select **Free Up Space** for Archives inside Documents.
+Select **Keep Offline** for Important.pdf inside Archives.
 Halyard keeps the folder path and Important.pdf. Other files in Archives stay on Drive.
 You can open them through Halyard Drive when you have a connection.
 
 Each explicit setting follows the item when you move it within the same pair.
-Select **Automatic** to clear an exception. Changing the parent preserves explicit child settings.
-Folder exclusions still apply. A setting on **Entire Drive** does not change existing folder pairs.
+Changing a folder setting preserves each exception inside it.
+Folder exclusions still apply.
 To change a pair, select its folder in Halyard Drive.
 
-**Online only can delete files from a paired computer folder.**
+**Free Up Space can delete local copies in a synced folder.**
 Halyard checks the contents against the last synced copy before removal.
 It keeps unsynced changes and unresolved conflicts. Close other editors before you change availability.
 Do not use the trash button to free space. Sync can send that deletion to Drive Trash.
@@ -74,10 +76,11 @@ Use the mount to edit them. The first selection can take time while Halyard list
 A file that is still downloading needs a connection. Offline browsing uses saved folder information.
 If a folder does not appear, reconnect and open it once.
 
-In GNOME Files, right-click one item in Halyard Drive and select **Offline Availability…**.
+In GNOME Files, right-click one item in Halyard Drive.
+Select **Always Keep on This Device**, **Free Up Space** or **Offline Settings…**.
 This menu needs `nautilus-python` on Arch or `python3-nautilus` on Debian and Ubuntu.
 Restart Files after installation. A manual installation without the extension provides
-**Scripts** → **Halyard Offline Availability**.
+**Scripts** → **Halyard** with the same commands.
 
 ### Move files and use Trash
 
@@ -91,12 +94,12 @@ To recover files, use **Trash** in Halyard.
 
 1. Save your changes.
 2. Close all files in the mount.
-3. On **Folders**, select **Unmount**.
+3. Select **Disconnect Halyard Drive** in the app menu.
 
 Halyard cannot unmount **My Files** while an application has a file open.
 Unmount **My Files** before you quit Halyard.
 Closing the window keeps the mount active.
-To disable automatic mounting, clear **Mount when Halyard starts** in the drive menu.
+Halyard tries to connect again the next time you open the window.
 Enable startup at login in Preferences to start Halyard with your desktop.
 Signing out or stopping the sync service ends the mount.
 
@@ -124,7 +127,7 @@ Check Drive Trash before you try again.
 
 ## Folder sync
 
-Select the + button to add a folder pair. Choose a folder on this computer.
+Select **Add folder** on **Folders**. Choose a folder on this computer.
 Then select or create its Proton Drive folder. Sync starts at once.
 
 Closing the window does not stop syncing. Open Preferences and select
@@ -256,7 +259,9 @@ systemctl --user disable --now halyard-daemon.service
 rm -f ~/.config/systemd/user/halyard-daemon.service \
       ~/.local/share/dbus-1/services/io.github.votton.Halyard.Daemon.service \
       ~/.local/share/nautilus-python/extensions/halyard-availability.py \
-      "$HOME/.local/share/nautilus/scripts/Halyard Offline Availability" \
+      "$HOME/.local/share/nautilus/scripts/Halyard/Always Keep on This Device" \
+      "$HOME/.local/share/nautilus/scripts/Halyard/Free Up Space" \
+      "$HOME/.local/share/nautilus/scripts/Halyard/Offline Settings" \
       ~/.local/bin/halyard \
       ~/.local/share/applications/io.github.votton.Halyard.desktop
 rm -rf ~/.local/lib/halyard ~/.local/share/doc/halyard
