@@ -8,6 +8,10 @@ import { Readable, Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { dataDir } from '../config.js';
 import { mediaTypeFor } from '../engine/execute.js';
+import { AvailabilityView, type OfflineBindings } from './availability.js';
+import { LocalView } from './localView.js';
+import { MANAGED_ID, type Availability } from '../engine/types.js';
+import { describeSyncFailure } from '../engine/syncError.js';
 import { downloadSlots } from './downloadSlots.js';
 import type { DriveSession } from './session.js';
 
@@ -17,7 +21,7 @@ const changed = 'The item changed on Drive. Refresh the folder and try again.';
 
 function checkPath(local: string): void {
     const inside = (a: string, b: string) => a === b || a.startsWith(path.join(b, '/'));
-    if (inside(local, mountPath) || inside(mountPath, local) || inside(local, work) || inside(work, local)) {
+    if (inside(local, mountPath) || inside(mountPath, local) || inside(local, path.dirname(work)) || inside(path.dirname(work), local)) {
         throw new Error('The mount and its working files cannot overlap a synced folder.');
     }
 }
@@ -56,14 +60,56 @@ function describe(node: NodeEntity) {
 type Item = NonNullable<ReturnType<typeof describe>>;
 type Request = { op: string; token: string; parent: string; name: string; uid: string;
     revision: string; stage: string; truncate: boolean; target?: string; targetRevision?: string;
-    sourceParent?: string; sourceName?: string };
+    rule?: Availability; confirmed?: boolean; sourceParent?: string; sourceName?: string };
 
 class Mount {
     readonly token = randomUUID();
     readonly abort = new AbortController();
     readonly items = new Map<string, Item>();
     readonly stages = new Map<string, string>();
-    constructor(readonly root: string, readonly work: string, readonly session: DriveSession) {}
+    private readonly local?: LocalView;
+    constructor(readonly root: string, readonly work: string, readonly session: DriveSession,
+        readonly bindings?: OfflineBindings) {
+        if (bindings) this.local = new LocalView(bindings.db, root, MANAGED_ID,
+            uid => this.view().resolve(uid).offline, this.abort.signal);
+    }
+
+    private view() {
+        if (!this.bindings) throw new Error('Offline storage is unavailable.');
+        return new AvailabilityView(this.bindings.db, this.root, this.items);
+    }
+
+    private status(uid: string, view = this.view()) {
+        const { linked, rule, offline, pairId, relative } = view.resolve(uid);
+        const db = this.bindings!.db;
+        const available = relative ? this.local?.has(uid) || db.getBaseEntry(pairId, relative)?.remoteUid === uid
+            : db.getPair(pairId)?.seeded;
+        return { linked, rule, availability: !offline ? 'online' :
+            available ? (linked ? 'linked' : 'offline') : 'pending' };
+    }
+
+    private async availability(req: Request) {
+        if (!this.bindings || !['offline', 'automatic', 'online'].includes(req.rule ?? '')) {
+            throw new Error('Choose an availability setting.');
+        }
+        if (req.uid.startsWith('local:')) throw new Error('Wait for this item to sync first.');
+        const item = this.items.get(req.uid);
+        if (req.uid !== this.root && (!item || item.name !== req.name || item.parent !== req.parent ||
+            item.revision !== req.revision)) throw new Error(changed);
+        const { linked, pairId, excluded } = this.view().resolve(req.uid);
+        if (excluded) throw new Error('This item is excluded from sync.');
+        if (linked && req.rule !== 'offline' && req.confirmed !== true) {
+            throw new Error('Confirm removal of local copies in the paired folder.');
+        }
+        const validate = () => {
+            this.abort.signal.throwIfAborted();
+            if (this.view().resolve(req.uid).pairId !== pairId) throw new Error(changed);
+            this.local?.validateOwner(req.uid, pairId);
+        };
+        validate();
+        await this.bindings.set(this.root, pairId, req.uid, req.rule!, validate);
+        return this.status(req.uid);
+    }
 
     async current(uid: string, revision?: string): Promise<Item> {
         const item = this.items.get(uid);
@@ -93,6 +139,40 @@ class Mount {
     }
 
     async list(parent: string) {
+        if (parent !== this.root && !this.items.get(parent)?.folder) throw new Error(changed);
+        let entries: Item[] = [];
+        if (!parent.startsWith('local:')) {
+            const key = 'list:' + parent;
+            try {
+                entries = await this.remoteList(parent);
+                await this.session.mountMetadata?.(key, entries).catch(() => {});
+            } catch (error) {
+                if (!describeSyncFailure(error).transient || !this.bindings) throw error;
+                const cached = await this.session.mountMetadata?.<Item[]>(key);
+                const { pairId } = this.view().resolve(parent);
+                const db = this.bindings.db;
+                const mirror = db.remoteChildren(pairId, parent);
+                if (!cached && !mirror.length && !this.local?.has(parent) && !db.getPair(pairId)?.seeded) throw error;
+                entries = cached ?? [];
+                const known = new Set(entries.map(item => item.uid));
+                for (const row of mirror) {
+                    if (known.has(row.uid) || !validName(row.name)) continue;
+                    entries.push({ uid: row.uid, name: row.name, parent, folder: row.type === 'folder',
+                        revision: row.revision_uid ?? '', size: row.size, mtime: row.mtime });
+                }
+            }
+        }
+        if (this.local) {
+            for (const item of entries) this.items.set(item.uid, item);
+            entries = await this.local.merge(parent, entries);
+        }
+        for (const item of entries) this.items.set(item.uid, item);
+        if (!this.bindings) return { entries };
+        const view = this.view();
+        return { entries: entries.map(item => ({ ...item, ...this.status(item.uid, view) })) };
+    }
+
+    private async remoteList(parent: string) {
         await this.folder(parent);
         const client = this.session.getClient();
         const uids = [];
@@ -104,20 +184,20 @@ class Mount {
                 if ('missingUid' in node) continue;
                 const item = describe(node);
                 if (!item || item.parent !== parent) continue;
-                this.items.set(item.uid, item);
                 entries.push(item);
             }
         }
-        return { entries };
+        return entries;
     }
 
     async stage(req: Request) {
-        const item = req.uid ? await this.source(req) : null;
-        if (item?.folder) throw new Error(changed);
         const stage = randomUUID();
         const file = path.join(this.work, stage);
         const handle = await fs.open(file, 'wx', 0o600);
         try {
+            const local = await this.local?.stage(req, file);
+            const item = !local && req.uid ? await this.source(req) : null;
+            if (item?.folder) throw new Error(changed);
             if (item && req.truncate !== true) {
                 const signal = this.abort.signal;
                 await downloadSlots.run(async () => {
@@ -146,6 +226,12 @@ class Mount {
 
     async save(req: Request) {
         if (!this.stages.has(req.stage) || this.stages.get(req.stage) !== req.uid) throw new Error(changed);
+        const local = await this.local?.save(req, path.join(this.work, req.stage));
+        if (local) {
+            this.items.set(local.uid, local);
+            this.stages.set(req.stage, local.uid);
+            return local;
+        }
         if (req.uid) {
             if ((await this.source(req)).folder) throw new Error(changed);
         } else {
@@ -242,6 +328,8 @@ class Mount {
     async run(req: Request) {
         if (['mkdir', 'save', 'rename'].includes(req.op) && !validName(req.name)) throw new Error('Invalid filename.');
         switch (req.op) {
+            case 'status': return this.status(req.uid);
+            case 'availability': return this.availability(req);
             case 'list': return this.list(req.parent);
             case 'stage': return this.stage(req);
             case 'release':
@@ -249,6 +337,11 @@ class Mount {
                 return {};
             case 'save': return this.save(req);
             case 'mkdir': {
+                const local = await this.local?.mkdir(req);
+                if (local) {
+                    this.items.set(local.uid, local);
+                    return local;
+                }
                 await this.folder(req.parent);
                 const item = describe(await this.session.getClient().createFolder(req.parent, req.name));
                 if (!item) throw new Error(changed);
@@ -256,9 +349,15 @@ class Mount {
                 return item;
             }
             case 'trash':
-                await this.trash(await this.source(req));
+                if (await this.local?.trash(req)) this.items.delete(req.uid);
+                else await this.trash(await this.source(req));
                 return {};
-            case 'rename': return this.rename(req);
+            case 'rename': {
+                const local = await this.local?.rename(req);
+                if (!local) return this.rename(req);
+                this.items.set(local.uid, local);
+                return local;
+            }
             default: throw new Error('Unknown mount operation.');
         }
     }
@@ -268,7 +367,7 @@ export class DriveMount {
     private active?: Mount;
     private generation = 0;
     private pending = new Set<Promise<unknown>>();
-    constructor(private readonly session: DriveSession) {}
+    constructor(private readonly session: DriveSession, private readonly bindings?: OfflineBindings) {}
 
     async stop(): Promise<void> {
         this.generation++;
@@ -287,11 +386,23 @@ export class DriveMount {
             await stopping;
             const client = this.session.getClient();
             for (const local of pairs()) await checkMountOverlap(local);
-            const root = await client.getMyFilesRootFolder();
+            let root: string;
+            try {
+                root = (await client.getMyFilesRootFolder()).uid;
+                await this.session.mountMetadata?.('root', root).catch(() => {});
+            } catch (error) {
+                if (!describeSyncFailure(error).transient) throw error;
+                const cached = await this.session.mountMetadata?.<string>('root');
+                if (!cached) throw error;
+                root = cached;
+            }
+            const managed = this.bindings?.db.getPair(MANAGED_ID);
+            if (managed && managed.remoteUid !== root) throw new Error('Sign in to the account that owns the offline files.');
             await fs.mkdir(work, { mode: 0o700, recursive: true });
+            if (await fs.realpath(work) !== work) throw new Error('Check the mount working folder for symbolic links.');
             if (generation !== this.generation || client !== this.session.getClient()) throw new Error(changed);
-            this.active = new Mount(root.uid, work, this.session);
-            return { token: this.active.token, root: root.uid, path: mountPath };
+            this.active = new Mount(root, work, this.session, this.bindings);
+            return { token: this.active.token, root, path: mountPath };
         }
         const mount = this.active;
         if (!mount || req.token !== mount.token) throw new Error('Mount expired. Mount Halyard Drive again.');

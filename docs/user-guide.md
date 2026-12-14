@@ -4,8 +4,9 @@
 
 ## Mounting My Files
 
-Use the mount to edit files online. Use a [sync pair](#folder-sync) to
-keep a local copy for offline use. Pausing folder sync leaves the mount writable.
+Halyard Drive shows **My Files** in one place. If you already
+[sync a folder](#folder-sync), Halyard uses that local copy.
+You can keep other files offline without creating a folder pair.
 
 ### Check the requirements
 
@@ -21,7 +22,7 @@ keep a local copy for offline use. Pausing folder sync leaves the mount writable
 ### Open My Files
 
 1. In Halyard, open **Folders**.
-2. Select **Mount**.
+2. If Halyard Drive is disconnected, select **Mount**.
 3. Select **Open**. GNOME Files opens `~/Halyard Drive`.
 
 You can also open this path in other applications. The mount shows files
@@ -32,15 +33,59 @@ Halyard lists each folder when you open it. It can reuse the list for
 30 seconds. If a change from another device does not appear, open the
 folder again after 30 seconds.
 
-Halyard downloads the entire file and checks its integrity before you edit it.
-Keep enough local space for all open files. Thumbnail previews can also open
-files. Halyard uploads your changes when your application saves or closes
-the file. Large transfers can take time.
+For an online file, Halyard downloads and verifies the file when you open it.
+Thumbnail previews can also open files. Keep enough space for all open files.
+Halyard uploads online changes when your application saves or closes the file.
+For an offline file, Halyard saves the local copy first.
+The sync service sends your changes to Drive when it can connect.
+Pausing sync delays these transfers. You can still edit online files directly.
+
+### Offline availability
+
+1. Open the menu beside **Halyard Drive** on **Folders**.
+2. Select **Choose a File…**, **Choose a Folder…** or **Entire Drive…**.
+3. Select a setting and then select **Apply**.
+4. For a paired folder, read the warning before you approve local file removal.
+5. Wait for downloads to finish before you disconnect.
+
+| Setting | What happens |
+|---|---|
+| **Automatic** | Use the parent folder’s setting. My Files defaults to online access. Each paired folder defaults to offline access. |
+| **Always available offline** | Download a local copy and keep it up to date. |
+| **Online only** | Delete verified local copies after sync. Keep the files on Drive. |
+
+For example, pair Documents with `~/Documents`. Set Archives inside Documents to **Online only**.
+Select **Always available offline** for Important.pdf inside Archives.
+Halyard keeps the folder path and Important.pdf. Other files in Archives stay on Drive.
+You can open them through Halyard Drive when you have a connection.
+
+Each explicit setting follows the item when you move it within the same pair.
+Select **Automatic** to clear an exception. Changing the parent preserves explicit child settings.
+Folder exclusions still apply. A setting on **Entire Drive** does not change existing folder pairs.
+To change a pair, select its folder in Halyard Drive.
+
+**Online only can delete files from a paired computer folder.**
+Halyard checks the contents against the last synced copy before removal.
+It keeps unsynced changes and unresolved conflicts. Close other editors before you change availability.
+Do not use the trash button to free space. Sync can send that deletion to Drive Trash.
+
+Halyard keeps other offline files in `~/.local/share/halyard/.halyard/offline/` by default.
+Use the mount to edit them. The first selection can take time while Halyard lists My Files.
+A file that is still downloading needs a connection. Offline browsing uses saved folder information.
+If a folder does not appear, reconnect and open it once.
+
+In GNOME Files, right-click one item in Halyard Drive and select **Offline Availability…**.
+This menu needs `nautilus-python` on Arch or `python3-nautilus` on Debian and Ubuntu.
+Restart Files after installation. A manual installation without the extension provides
+**Scripts** → **Halyard Offline Availability**.
+
+### Move files and use Trash
 
 You can create, edit, rename, move and delete items in GNOME Files.
-Halyard moves items within the mount without transferring the file contents.
-If you delete an item, Halyard sends it to Drive Trash.
-Use **Trash** in Halyard to restore it.
+To move files between storage locations, copy the files. Check the destination before you discard the originals.
+Wait for sync before you replace a local file. Some editors need a separate **Save As** location.
+Halyard protects pair roots and the last local item at the top of a synced folder.
+To recover files, use **Trash** in Halyard.
 
 ### Unmount My Files
 
@@ -50,7 +95,9 @@ Use **Trash** in Halyard to restore it.
 
 Halyard cannot unmount **My Files** while an application has a file open.
 Unmount **My Files** before you quit Halyard.
-If the tray keeps Halyard open, hiding the window leaves the mount active.
+Closing the window keeps the mount active.
+To disable automatic mounting, clear **Mount when Halyard starts** in the drive menu.
+Enable startup at login in Preferences to start Halyard with your desktop.
 Signing out or stopping the sync service ends the mount.
 
 ### Recover a failed save
@@ -208,6 +255,8 @@ Your files, saved sync state and credentials stay in place.
 systemctl --user disable --now halyard-daemon.service
 rm -f ~/.config/systemd/user/halyard-daemon.service \
       ~/.local/share/dbus-1/services/io.github.votton.Halyard.Daemon.service \
+      ~/.local/share/nautilus-python/extensions/halyard-availability.py \
+      "$HOME/.local/share/nautilus/scripts/Halyard Offline Availability" \
       ~/.local/bin/halyard \
       ~/.local/share/applications/io.github.votton.Halyard.desktop
 rm -rf ~/.local/lib/halyard ~/.local/share/doc/halyard
@@ -218,7 +267,8 @@ Your synced files, saved sync state and credentials stay in place.
 
 ### Optional: delete saved data
 
-This command deletes sync state, cache, logs and **all working copies from the mount**.
+This command deletes sync state, cache, logs, **managed offline files** and **all working copies from the mount**.
+Check that Drive has your changes before you continue.
 First, [recover any unsaved changes](#recover-a-failed-save).
 If you delete the sync state, a later installation cannot resume from that state.
 
@@ -226,7 +276,7 @@ If you delete the sync state, a later installation cannot resume from that state
 rm -rf ~/.local/share/halyard ~/.cache/halyard ~/.local/state/halyard
 ```
 
-Your synced files stay in place. These paths assume the default XDG directories.
+Files in your paired computer folders stay in place. These paths assume the default XDG directories.
 If you changed them, use the corresponding `halyard` directories there instead.
 
 To delete the stored session, open Passwords and Keys.

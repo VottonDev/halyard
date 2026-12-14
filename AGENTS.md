@@ -23,6 +23,12 @@ The GTK interface starts `ui/halyard/mount.py` in the desktop mount namespace.
 Keep all Proton SDK calls in the daemon. Do not weaken the systemd sandbox
 to expose the mount.
 
+Availability rules belong to the nearest folder pair. The managed root uses
+`MANAGED_ID` and the same event stream as a computer folder.
+Do not expose managed storage as an editable pair. Keep exclusions separate.
+Check the file contents before eviction. Delete its exact base row before unlinking it.
+A missing local copy must never turn an eviction into a Drive deletion.
+
 ## Commands
 
 Run these commands from the repository root:

@@ -1,7 +1,12 @@
 export type NodeKind = 'file' | 'folder';
 
-/** A folder pair: one local directory kept in step with one Drive folder. */
+export const MANAGED_ID = 'managed-offline';
+export type Availability = 'online' | 'offline' | 'automatic';
+
+/** One local directory kept in step with one Drive folder. */
 export type Pair = {
+    /** Sparse My Files storage. Never expose it as a user-editable folder pair. */
+    managed?: boolean;
     id: string;
     localPath: string;
     remoteUid: string;

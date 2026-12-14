@@ -163,6 +163,53 @@ class Drive(fuse.Operations):
     async def getattr(self, inode, ctx):
         return self.attributes(inode)
 
+    # These attributes are controls for this mount. Do not list them as file
+    # metadata. Copy tools that preserve xattrs must not copy offline rules.
+    async def listxattr(self, inode, ctx):
+        return ()
+
+    @operation
+    async def getxattr(self, inode, name, ctx):
+        if name not in (b"user.halyard.rule", b"user.halyard.availability", b"user.halyard.status"):
+            raise fuse.FUSEError(errno.ENODATA)
+        item = self.nodes[inode]
+        if not item.uid:
+            raise fuse.FUSEError(errno.EBUSY)
+        status = await self.service.request("status", uid=item.uid)
+        if name == b"user.halyard.status":
+            return json.dumps(status).encode()
+        return status["rule" if name == b"user.halyard.rule" else "availability"].encode()
+
+    def _in_use(self, inode):
+        # A parent rule can evict a working file in any descendant folder.
+        for opened in self.files:
+            current = opened
+            seen = set()
+            while current is not None and current not in seen:
+                if current == inode:
+                    return True
+                seen.add(current)
+                current = self.inodes.get(self.nodes[current].parent)
+        return False
+
+    @operation
+    async def setxattr(self, inode, name, value, ctx):
+        if name != b"user.halyard.rule":
+            raise fuse.FUSEError(errno.EOPNOTSUPP)
+        confirmed = value in (b"confirmed-online", b"confirmed-automatic")
+        if confirmed:
+            value = value.removeprefix(b"confirmed-")
+        if value not in (b"offline", b"automatic", b"online"):
+            raise fuse.FUSEError(errno.EINVAL)
+        item = self.nodes[inode]
+        if not item.uid or self._in_use(inode):
+            raise fuse.FUSEError(errno.EBUSY)
+        await self.service.request(
+            "availability", uid=item.uid, parent=item.parent, name=item.name,
+            revision=item.revision, rule=value.decode(), confirmed=confirmed)
+        # A new parent preference can change any number of descendants.
+        self.expires.clear()
+
     @operation
     async def lookup(self, parent, name, ctx):
         if name == b".":

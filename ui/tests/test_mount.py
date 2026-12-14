@@ -14,6 +14,33 @@ if importlib.util.find_spec("pyfuse3"):
 
 @unittest.skipUnless(importlib.util.find_spec("pyfuse3"), "requires pyfuse3")
 class MountTests(unittest.TestCase):
+    def test_availability_changes_only_send_confirmed_intent(self):
+        async def run():
+            service = AsyncMock()
+            drive = Drive(service, "root")
+            folder = drive.remember(MountItem("A", "root", "Work", True))
+            inode = drive.remember(MountItem("B", "A", "doc", False, revision="original"))
+            key = b"user.halyard.rule"
+            for value in (b"offline", b"online", b"confirmed-online", b"confirmed-automatic"):
+                await drive.setxattr(inode, key, value, None)
+                service.request.assert_awaited_once_with(
+                    "availability", uid="B", parent="A", name="doc", revision="original",
+                    rule=value.removeprefix(b"confirmed-").decode(),
+                    confirmed=value.startswith(b"confirmed-"))
+                service.request.reset_mock()
+
+            with self.assertRaises(fuse.FUSEError) as error:
+                await drive.setxattr(inode, key, b"confirmed-offline", None)
+            self.assertEqual(error.exception.errno, errno.EINVAL)
+            drive.files[inode] = WorkingFile("stage", "work", -1, dirty=True)
+            for parent in (inode, folder, fuse.ROOT_INODE):
+                with self.assertRaises(fuse.FUSEError) as error:
+                    await drive.setxattr(parent, key, b"confirmed-online", None)
+                self.assertEqual(error.exception.errno, errno.EBUSY)
+            service.request.assert_not_called()
+
+        trio.run(run)
+
     def test_partial_write_never_reaches_drive(self):
         async def run(directory):
             service = AsyncMock()

@@ -13,7 +13,7 @@ from .dbus_client import DaemonClient
 from .history_view import HistoryPage
 from .trash_view import TrashPage
 from .login_view import LoginView
-from .models import STATUS_ERROR, Pair, Status
+from .models import STATUS_ERROR, STATUS_SETUP, Pair, Status
 from .pair_dialog import PairDialog
 from .pairs_view import PairsView
 from .mount_row import MountRow
@@ -170,7 +170,7 @@ class HalyardWindow(Adw.ApplicationWindow):
         self._stack.add_named(self._login_view, "login")
 
         self._pairs_view = PairsView()
-        self._mount = MountRow(self.toast)
+        self._mount = MountRow(self.toast, self._settings)
         mount_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE,
                                  margin_top=12, margin_start=18, margin_end=18)
         mount_list.add_css_class("boxed-list")
@@ -441,6 +441,7 @@ class HalyardWindow(Adw.ApplicationWindow):
                 self._transfers_view.reset()
                 self.present_home()
             else:
+                self._mount.signed_in()
                 self._transfers_view.activate()
 
         status = self._status
@@ -467,6 +468,9 @@ class HalyardWindow(Adw.ApplicationWindow):
 
         if view == "pairs":
             self._pairs_view.render(status)
+            self._mount.set_tooltip_text(status.storage_error)
+            if self._mount.open.get_visible():
+                self._mount.set_subtitle(status.storage_error or "~/Halyard Drive · Choose what to keep offline")
 
         if conflicts != self._last_conflict_count:
             self._last_conflict_count = conflicts
@@ -499,6 +503,10 @@ class HalyardWindow(Adw.ApplicationWindow):
             return (f"{verb} {name} · {int(activity.fraction * 100)}% of "
                     f"{format_size(activity.bytes_total)}")
 
+        if status.storage_error:
+            return "Offline files need attention"
+        if status.storage_status == STATUS_SETUP:
+            return "Preparing offline files"
         errored = [p for p in status.pairs if p.status == STATUS_ERROR]
         if errored:
             phrase = ("1 folder needs" if len(errored) == 1
@@ -511,7 +519,7 @@ class HalyardWindow(Adw.ApplicationWindow):
             return f"{pending} {noun} left to sync"
 
         if not status.pairs:
-            return "No folders synced"
+            return "Offline files up to date" if status.storage_status else "No folders synced"
         return "All folders up to date"
 
     # -- pair actions ----------------------------------------------------
@@ -768,6 +776,11 @@ class HalyardWindow(Adw.ApplicationWindow):
         """A tray changes what closing the window means, so it is shown."""
         self._tray_available = available
 
+    def show_availability(self, path):
+        from .availability import Availability
+
+        Availability(self._mount).inspect(path)
+
     def mount_blocks_quit(self) -> bool:
         if not self._mount.process:
             return False
@@ -779,8 +792,6 @@ class HalyardWindow(Adw.ApplicationWindow):
     def _on_close_request(self, _window) -> bool:
         self._save_window_state()
 
-        if not self._tray_available and self.mount_blocks_quit():
-            return True
         if self._closing:
             return False
 
@@ -791,9 +802,8 @@ class HalyardWindow(Adw.ApplicationWindow):
             self._show_close_notice()
             return True  # hold the window open until the user answers
 
-        if self._tray_available:
-            # Hiding instead of destroying keeps the process and tray icon
-            # alive. The icon reopens the window.
+        if self._tray_available or self._mount.process:
+            # Keep the mount helper alive. The app launcher reopens the window.
             self.set_visible(False)
             return True
         return False
@@ -811,8 +821,11 @@ class HalyardWindow(Adw.ApplicationWindow):
                     "notifications. Open Halyard again any time to see "
                     "progress.")
 
+        if self._mount.process:
+            body += "\n\nHalyard Drive stays mounted. Open Halyard again to unmount it."
         dialog = Adw.AlertDialog(heading="Halyard keeps syncing", body=body)
-        dialog.add_response("stop", "Stop syncing too")
+        if not self._mount.process:
+            dialog.add_response("stop", "Stop syncing too")
         dialog.add_response("close", "Close window")
         dialog.set_response_appearance(
             "close", Adw.ResponseAppearance.SUGGESTED
@@ -822,8 +835,10 @@ class HalyardWindow(Adw.ApplicationWindow):
 
         def on_response(_dialog, response: str) -> None:
             if response == "stop":
+                if self.mount_blocks_quit():
+                    return
                 self._client.quit_daemon()
-            if self._tray_available and response != "stop":
+            if (self._tray_available or self._mount.process) and response != "stop":
                 self.set_visible(False)
                 return
             self._closing = True

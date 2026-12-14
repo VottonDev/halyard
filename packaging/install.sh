@@ -84,6 +84,13 @@ if [ -d "$UI_DIR" ]; then
     say "Installing the user interface"
     mkdir -p "$LIBEXEC_DIR/ui"
     cp -r "$UI_DIR/halyard" "$LIBEXEC_DIR/ui/"
+    glib-compile-schemas "$LIBEXEC_DIR/ui/halyard/data"
+    install -Dm644 "$REPO_ROOT/packaging/halyard-availability.py" \
+        "$DATA_HOME/nautilus-python/extensions/halyard-availability.py"
+    if ! python3 -c 'import gi; gi.require_version("Nautilus", "4.0")' 2>/dev/null; then
+        install -Dm755 "$REPO_ROOT/packaging/nautilus-offline" \
+            "$DATA_HOME/nautilus/scripts/Halyard Offline Availability"
+    fi
     # Installed UIs receive their version from the same manifest as the daemon.
     node -e 'const fs = require("node:fs"); const pkg = require(process.argv[1]);
         fs.writeFileSync(process.argv[2], JSON.stringify({version: pkg.version}) + "\n");' \
@@ -92,6 +99,7 @@ if [ -d "$UI_DIR" ]; then
     mkdir -p "$HOME/.local/bin"
     cat > "$HOME/.local/bin/halyard" <<EOF
 #!/usr/bin/env bash
+export GSETTINGS_SCHEMA_DIR="$LIBEXEC_DIR/ui/halyard/data"
 exec python3 -m halyard "\$@"
 EOF
     chmod +x "$HOME/.local/bin/halyard"

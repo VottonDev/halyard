@@ -1,5 +1,6 @@
 import { NodeWithSameNameExistsValidationError, type ProtonDriveClient } from '@protontech/drive-sdk';
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -126,6 +127,31 @@ export class Executor {
 
     private absolute(relative: string): string {
         return path.join(this.context.pair.localPath, relative);
+    }
+
+    /** A sparse download can materialize several previously absent folders. */
+    private async ensureDirectory(directory: string): Promise<void> {
+        let current = this.context.pair.localPath;
+        const relative = path.relative(current, directory);
+        if (!relative) return;
+        for (const segment of relative.split(path.sep)) {
+            if (segment === '..') throw new Error('Invalid sync path.');
+            current = path.join(current, segment);
+            try {
+                await fsp.mkdir(current);
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+            }
+            if (!(await fsp.lstat(current)).isDirectory()) throw new Error('Check the local folder for symbolic links.');
+        }
+    }
+
+    private checkReplacement(relative: string, stats: fs.Stats): void {
+        const scanned = this.context.local.get(relative);
+        if (!scanned || !stats.isFile() || scanned.type !== 'file' || stats.size !== scanned.size ||
+            stats.dev !== scanned.device || stats.ino !== scanned.inode || Math.floor(stats.mtimeMs) !== scanned.mtime) {
+            throw new Error(`${relative} changed during sync. Halyard kept the local file. Sync again.`);
+        }
     }
 
     private parentUidFor(relative: string): string {
@@ -349,11 +375,14 @@ export class Executor {
                 // swap on the remote side). Reconcile only plans that when the
                 // file's content matches the base, so the bytes being removed
                 // are exactly what Drive already holds.
+                await this.ensureDirectory(path.dirname(this.absolute(action.path)));
                 const existing = await fsp.lstat(this.absolute(action.path)).catch(() => null);
+                if (existing?.isSymbolicLink()) throw new Error('Check the local folder for symbolic links.');
                 if (existing && !existing.isDirectory()) {
-                    await fsp.rm(this.absolute(action.path), { force: true });
+                    this.checkReplacement(action.path, existing);
+                    fs.unlinkSync(this.absolute(action.path));
                 }
-                await fsp.mkdir(this.absolute(action.path), { recursive: true });
+                await this.ensureDirectory(this.absolute(action.path));
                 const remote = this.context.remote.get(action.path);
                 if (remote) {
                     const stats = await fsp.stat(this.absolute(action.path));
@@ -451,7 +480,7 @@ export class Executor {
             case 'moveLocal': {
                 const from = this.absolute(action.from);
                 const to = this.absolute(action.to);
-                await fsp.mkdir(path.dirname(to), { recursive: true });
+                await this.ensureDirectory(path.dirname(to));
                 await movePath(from, to);
                 await this.rebaseMovedSubtree(action.from, action.to);
                 return true;
@@ -557,12 +586,12 @@ export class Executor {
     private async download(relative: string, remoteUid: string, result: ExecuteResult): Promise<void> {
         const { client, db, pair, remote } = this.context;
         const target = this.absolute(relative);
-        const temporary = `${target}${PARTIAL_DOWNLOAD_SUFFIX}`;
+        const temporary = path.join(path.dirname(target), `${randomUUID()}${PARTIAL_DOWNLOAD_SUFFIX}`);
 
-        await fsp.mkdir(path.dirname(target), { recursive: true });
+        await this.ensureDirectory(path.dirname(target));
         this.context.signal?.throwIfAborted();
 
-        const fileStream = fs.createWriteStream(temporary);
+        const fileStream = fs.createWriteStream(temporary, { flags: 'wx', mode: 0o600 });
         fileStream.on('error', () => {});
         try {
             const writable = Writable.toWeb(fileStream) as WritableStream;
@@ -593,18 +622,33 @@ export class Executor {
             throw error;
         }
 
-        await fsp.rename(temporary, target);
-
+        // Record the downloaded bytes before publication. An editor can save
+        // a different version at the target immediately after publication.
         const remoteItem = remote.get(relative);
-        if (remoteItem?.mtime) {
-            // Adopt the remote timestamp so the next scan does not read this
-            // freshly written file as a brand-new local edit.
-            const when = new Date(remoteItem.mtime);
-            await fsp.utimes(target, when, when).catch(() => undefined);
+        let stats: fs.Stats;
+        let hash: string | null;
+        try {
+            if (remoteItem?.mtime) {
+                const when = new Date(remoteItem.mtime);
+                await fsp.utimes(temporary, when, when).catch(() => undefined);
+            }
+            stats = await fsp.stat(temporary);
+            hash = remoteItem?.hash ?? (await hashFile(temporary, this.context.signal));
+            this.context.signal?.throwIfAborted();
+            const existing = fs.lstatSync(target, { throwIfNoEntry: false });
+            if (existing) {
+                this.checkReplacement(relative, existing);
+                fs.renameSync(temporary, target);
+            } else {
+                // A file created since the scan must survive the download.
+                await fsp.link(temporary, target);
+            }
+        } finally {
+            await fsp.rm(temporary, { force: true });
         }
-
-        const stats = await fsp.stat(target);
-        const hash = remoteItem?.hash ?? (await hashFile(target));
+        // A later action in this batch can replace this exact version.
+        this.context.local.set(relative, { path: relative, type: 'file', size: stats.size,
+            device: stats.dev, inode: stats.ino, mtime: Math.floor(stats.mtimeMs), hash });
 
         db.setBaseEntry(pair.id, {
             path: relative,

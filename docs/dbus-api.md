@@ -52,13 +52,30 @@ for mutations so the daemon can reject stale requests.
 |---|---|---|
 | `start` | none | `{token, root, path}` with the My Files UID and local mount path |
 | `list` | `parent` | `{entries: MountItem[]}` for one directory |
+| `status` | `uid` | Availability for a listed item or the root |
+| `availability` | `uid, parent, name, revision, rule, confirmed` | Updated availability. Use empty parent, name and revision for the root |
 | `stage` | `uid, revision, parent, name, truncate` (boolean flag) | `{stage, file}` with an owner-only working path. Empty UID and revision create a new working file |
-| `save` | `stage, uid, revision, parent, name` | Mount item with the uploaded revision. Use this UID and revision on the next save |
-| `release` | `stage` | `{}`. The helper deletes a clean working copy or keeps unsaved changes |
+| `save` | `stage, uid, revision, parent, name` | Mount item with the saved local or Drive revision. Use this UID and revision on the next save |
+| `release` | `status` | `uid` | Availability for a listed item or the root |
+| `availability` | `uid, parent, name, revision, rule, confirmed` | Updated availability. Use empty parent, name and revision for the root |
+| `stage` | `{}`. The helper deletes a clean working copy or keeps unsaved changes |
 | `mkdir` | `parent, name` | Created mount item |
 | `rename` | `uid, revision, sourceParent, sourceName, parent, name, target, targetRevision` | Moved mount item. Parent and name describe the destination. Empty target fields mean no replacement |
 | `trash` | `uid, revision, parent, name` | `{}`. Directories must be empty |
 | `stop` | none | `{}`. Cancels transfers and invalidates the mount |
+
+The `status` and `availability` operations return `{rule, availability, linked}`.
+Listed items also include these fields. The helper exposes this JSON in `user.halyard.status`.
+Read `user.halyard.availability` for the state and `user.halyard.rule` for the setting.
+
+- `rule` is `automatic`, `offline` or `online`. Automatic clears the explicit rule.
+- `availability` is `online`, `pending`, `offline` or `linked`.
+- `linked` is true for a computer folder pair and its contents.
+  For `online` and `automatic` in a pair, send `confirmed: true` only after confirmation.
+  Write `confirmed-online` or `confirmed-automatic` to the rule attribute for these changes.
+  For other changes, write the rule name.
+- A `local:` revision identifies a working local version.
+  A `local:` UID is temporary. Wait for sync before you set a rule on this item.
 
 The daemon checks the source name, parent UID and revision before a change.
 For `rename`, use `sourceParent` and `sourceName` for the original path.
@@ -380,6 +397,8 @@ only clear the entry. The UI offers `dismiss` as **Keep edited file**.
   // False while a temporary connection or Proton service failure is cooling
   // down. The daemon retries automatically; this is not a pair-specific error.
   "online": true,
+  // null until Halyard manages offline copies outside user folder pairs.
+  "offlineStorage": { "status": "idle", "error": null, "conflicts": 0, "pending": 0 },
   // One representative active folder-sync file, not a transfer list.
   // Folder-sync downloads and photo downloads share a five-file limit.
   // This object switches to another active file when the current file finishes.

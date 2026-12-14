@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""Nautilus Scripts fallback for a user install without nautilus-python."""
+
+import sys
+from pathlib import Path
+
+from gi.repository import Gio, GLib
+
+if len(sys.argv) == 2:
+    path = Path(sys.argv[1]).absolute()
+    if path.is_relative_to(Path.home() / "Halyard Drive"):
+        connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        connection.call_sync(
+            "io.github.votton.Halyard", "/io/github/votton/Halyard",
+            "org.gtk.Actions", "Activate",
+            GLib.Variant("(sava{sv})", ("availability", [GLib.Variant("s", str(path))], {})),
+            None, Gio.DBusCallFlags.NO_AUTO_START, 5000, None)

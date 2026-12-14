@@ -29,6 +29,10 @@
         sync service running. Shown only once.
       </description>
     </key>
+    <key name="mount-at-startup" type="b">
+      <default>true</default>
+      <summary>Mount Halyard Drive when Halyard starts</summary>
+    </key>
     <key name="autostart" type="b">
       <default>false</default>
       <summary>Start on login</summary>

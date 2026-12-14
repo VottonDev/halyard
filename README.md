@@ -13,6 +13,8 @@ your photo library and manage transfers from Halyard.
 
 - **Writable mount** — open My Files in GNOME Files at `~/Halyard Drive`.
   Browse on demand, edit files, move folders and send items to Drive Trash.
+- **Offline access** — keep files, folders or all of My Files on this computer.
+  Keep individual exceptions inside a folder. Halyard reuses existing folder pairs.
 - **Two-way sync:** pair local and Proton Drive folders to sync additions,
   edits and deletions. Add multiple pairs and exclude files or folders by pattern.
 - **Conflict handling:** keeps both versions when a file is edited on both
@@ -72,17 +74,24 @@ for your user without administrator access.
 
 Open Halyard. Sign in through your browser.
 
-### Work online in GNOME Files
+### Work in GNOME Files
 
 1. Open **Folders**.
-2. Select **Mount**.
+2. If Halyard Drive is disconnected, select **Mount**.
 3. Select **Open** to browse `~/Halyard Drive`.
 
-The mount requires FUSE 3, pyfuse3 and Trio. Changes go directly to Drive,
-even when you pause folder sync. See [Mounting My Files](docs/user-guide.md#mounting-my-files)
-for setup and recovery instructions.
+The mount requires FUSE 3, pyfuse3 and Trio. Halyard mounts My Files when
+you start the app. Closing the window keeps the drive available.
 
-### Keep folders available offline
+### Choose what to keep offline
+
+Open the menu beside **Halyard Drive**. Choose a file, a folder or **Entire Drive**.
+Select **Always available offline**, **Online only** or **Automatic**.
+Automatic uses the parent folder’s setting. A paired folder has its own settings.
+
+See [Offline availability](docs/user-guide.md#offline-availability) for nested exceptions and local file removal.
+
+### Sync an existing computer folder
 
 1. Select **+** to pair a local folder with a folder in Proton Drive.
 2. Sync starts automatically. Check **Activity** for transfers and select

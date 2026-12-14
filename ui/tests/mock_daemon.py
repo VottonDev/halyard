@@ -574,6 +574,7 @@ class MockState:
             "email": self.email if self.logged_in else None,
             "paused": self.paused,
             "online": self.online,
+            "offlineStorage": None,
             "activity": self.activity,
             # The real daemon lists pairs from its database regardless of the
             # login state; hiding them here made the mock kinder than reality.
@@ -764,7 +765,12 @@ class MockDaemon:
         self.state = MockState(args)
         self.mount_work = tempfile.TemporaryDirectory()
         self.mount_token = None
-        self.mount_items = {}
+        self.mount_items = {
+            pair["remoteUid"]: dict(uid=pair["remoteUid"], parent="root", folder=True,
+                                    name=pair["remotePath"][1:], revision="")
+            for pair in self.state.pairs if pair["remotePath"].count("/") == 1
+        }
+        self.mount_rules = {}
         self.mount_bytes = {}
         self.loop = GLib.MainLoop()
         self.connection: Gio.DBusConnection | None = None
@@ -1054,6 +1060,18 @@ class MockDaemon:
             self.emit("TrashRestoresChanged", self.trash_restores)
         self._reply_void(invocation)
 
+    def _mount_status(self, uid):
+        rule = self.mount_rules.get(uid, "automatic")
+        roots = {pair["remoteUid"] for pair in self.state.pairs}
+        inherited = None
+        while uid != "root" and uid not in roots:
+            inherited = inherited or self.mount_rules.get(uid)
+            uid = self.mount_items[uid]["parent"]
+        linked = uid in roots
+        effective = inherited or self.mount_rules.get(uid, "offline" if linked else "online")
+        return dict(rule=rule, availability="linked" if linked and effective == "offline"
+                    else effective, linked=linked)
+
     def _do_MountOperation(self, invocation, raw):
         req = json.loads(raw)
         op = req["op"]
@@ -1067,14 +1085,29 @@ class MockDaemon:
             raise ValueError("Mount expired.")
         elif op == "stop":
             self.mount_token = None
-        elif req.get("uid") and op in ("stage", "save", "trash", "rename") and (
+        elif req.get("uid") not in (None, "", "root") and op in (
+            "stage", "save", "trash", "rename", "availability"
+        ) and (
             self.mount_items[req["uid"]]["parent"] != req.get("sourceParent", req.get("parent"))
             or self.mount_items[req["uid"]]["name"] != req.get("sourceName", req.get("name"))
             or self.mount_items[req["uid"]]["revision"] != req["revision"]
         ):
             raise ValueError("The item changed on Drive. Refresh the folder and try again.")
+        elif op in ("availability", "status"):
+            uid = req["uid"]
+            if op == "availability":
+                if self._mount_status(uid)["linked"] and req["rule"] != "offline" and not req.get("confirmed"):
+                    raise ValueError("Confirm removal of local copies in the paired folder.")
+                if req["rule"] == "automatic":
+                    self.mount_rules.pop(uid, None)
+                elif req["rule"] in ("online", "offline"):
+                    self.mount_rules[uid] = req["rule"]
+                else:
+                    raise ValueError("Invalid offline setting.")
+            result = self._mount_status(uid)
         elif op == "list":
-            result = dict(entries=[item for item in self.mount_items.values()
+            result = dict(entries=[dict(item, **self._mount_status(item["uid"]))
+                                   for item in self.mount_items.values()
                                    if item["parent"] == req["parent"]])
         elif op == "stage":
             stage = uuid.uuid4().hex

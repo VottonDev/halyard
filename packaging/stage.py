@@ -109,6 +109,7 @@ def stage(destination, package_name="halyard"):
         ("ui/halyard/data/io.github.votton.Halyard.desktop", "usr/share/applications/io.github.votton.Halyard.desktop"),
         ("ui/halyard/data/io.github.votton.Halyard.gschema.xml", "usr/share/glib-2.0/schemas/io.github.votton.Halyard.gschema.xml"),
         ("ui/halyard/data/icons/hicolor/scalable/apps/io.github.votton.Halyard.svg", "usr/share/icons/hicolor/scalable/apps/io.github.votton.Halyard.svg"),
+        ("packaging/halyard-availability.py", "usr/share/nautilus-python/extensions/halyard-availability.py"),
         ("THIRD_PARTY_NOTICES.md", "usr/share/doc/halyard/THIRD_PARTY_NOTICES.md"),
         ("daemon/dist/THIRD_PARTY_LICENSES.txt", "usr/share/doc/halyard/THIRD_PARTY_LICENSES.txt"),
     ):

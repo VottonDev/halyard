@@ -82,6 +82,7 @@ halyard/
   pairs_view.py     folder pair list, per-row status and actions
   mount_row.py      Mount, Open and Unmount controls
   mount.py          FUSE helper for My Files
+  availability.py   Offline settings and confirmation for paired folders
   photos_view.py    lazy gallery, albums, previews and upload/download dialogs
   photo_transfers_view.py background photo transfer progress and controls
   pair_dialog.py    add/edit a pair; lazy Proton Drive folder browser
@@ -170,6 +171,7 @@ dbus-run-session -- python3 ui/tests/integration_mount.py
 ```
 
 The test uses the GTK controls to mount and unmount **My Files**.
+It checks nested availability rules, confirmation and startup settings.
 It checks edits, moves, file replacement and recovery after sign-out.
 
 ## Conflict choices

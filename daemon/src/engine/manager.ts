@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
-import { VERSION } from '../config.js';
+import { dataDir, VERSION } from '../config.js';
 import { DriveMount, checkMountOverlap } from '../drive/mount.js';
 import { requireWritableFolder } from '../drive/folders.js';
 import type { DriveSession } from '../drive/session.js';
@@ -14,6 +14,7 @@ import { compileExcludes, validatePattern } from './exclude.js';
 import type { Progress } from './execute.js';
 import { isIgnoredName } from './localScan.js';
 import { PairSyncer } from './pair.js';
+import { MANAGED_ID, type Availability } from './types.js';
 import type { Conflict, HistoryFilter, Pair, SyncEvent } from './types.js';
 
 const logger = getLogger('manager');
@@ -32,6 +33,7 @@ export type Status = {
     paused: boolean;
     online: boolean;
     activity: (Progress & { pairId: string }) | null;
+    offlineStorage: { status: string; error: string | null; conflicts: number; pending: number } | null;
     pairs: Array<{
         id: string;
         localPath: string;
@@ -62,6 +64,7 @@ export class SyncManager {
     private transientRetry?: NodeJS.Timeout;
     private abort = new AbortController();
     private online = true;
+    private verifiedRoot?: string;
 
     private activity: (Progress & { pairId: string }) | null = null;
     private paused: boolean;
@@ -72,8 +75,55 @@ export class SyncManager {
     readonly mount: DriveMount;
 
     constructor(private readonly session: DriveSession) {
-        this.mount = new DriveMount(session);
+        this.mount = new DriveMount(session, {
+            db: this.db,
+            set: (...args) => this.setAvailability(...args),
+        });
         this.paused = this.db.getSetting('paused') === '1';
+    }
+
+    private async setAvailability(
+        root: string, pairId: string, uid: string, rule: Availability, validate: () => void,
+    ): Promise<void> {
+        await this.mutatePair(pairId, async () => {
+            validate();
+            if (!this.session.isLoggedIn()) throw new Error('Sign in to change offline availability.');
+            let pair = this.db.listPairs().find(p => p.id === pairId);
+            if (pairId === MANAGED_ID && !pair) {
+                if (rule === 'automatic') return;
+                const localPath = path.join(dataDir, '.halyard', 'offline');
+                const parent = path.dirname(localPath);
+                await fsp.mkdir(parent, { recursive: true, mode: 0o700 });
+                if (await fsp.realpath(parent) !== parent) throw new Error('Check the offline storage path.');
+                // Never adopt unknown files from an earlier database.
+                await fsp.mkdir(localPath, { mode: 0o700 });
+                pair = { id: MANAGED_ID, managed: true, localPath, remoteUid: root,
+                    remotePath: 'My Files', enabled: true, excludes: [], treeEventScopeId: null,
+                    eventCursor: null, seeded: false, createdAt: Date.now(), lastSyncAt: null };
+                this.db.insertPair(pair);
+                this.verifiedRoot = root;
+                this.ensureSyncer(pair);
+                this.startWatching(pair);
+            }
+            if (!pair?.enabled || (pair.managed && pair.remoteUid !== root)) {
+                throw new Error('Check the account and enable the folder pair first.');
+            }
+            const syncer = this.syncers.get(pair.id);
+            if (!syncer) throw new Error('Start folder sync first.');
+            if ((this.db.availabilityRules(pair.id).get(uid) ?? 'automatic') === rule) return;
+            await syncer.cancel();
+            try {
+                validate();
+                this.db.setAvailability(pair.id, uid, rule);
+            } finally {
+                void this.runSync(syncer);
+            }
+        });
+    }
+
+    private refreshManaged(): void {
+        const managed = this.syncers.get(MANAGED_ID);
+        if (managed) void this.runSync(managed);
     }
 
     onStatusChanged(listener: (status: Status) => void): void {
@@ -222,9 +272,6 @@ export class SyncManager {
             // truncated copy and then has to upload it again.
             awaitWriteFinish: { stabilityThreshold: 1_500, pollInterval: 200 },
             ignored: (target: string) => {
-                if (target.split(path.sep).some((segment) => isIgnoredName(segment))) {
-                    return true;
-                }
                 // Excluded trees should not be watched. Otherwise a busy
                 // folder like a build directory wakes the daemon constantly
                 // just for its changes to be discarded.
@@ -232,7 +279,8 @@ export class SyncManager {
                 if (!relative || relative.startsWith('..')) {
                     return false;
                 }
-                return isExcluded(relative.split(path.sep).join('/'));
+                const parts = relative.split(path.sep);
+                return parts.some(isIgnoredName) || isExcluded(parts.join('/'));
             },
         });
 
@@ -294,6 +342,24 @@ export class SyncManager {
             this.paused || !syncer.pair.enabled || !this.session.isLoggedIn()) {
             return true;
         }
+        if (syncer.pair.managed && this.verifiedRoot !== syncer.pair.remoteUid) {
+            try {
+                const root = await this.session.getClient().getMyFilesRootFolder();
+                if (this.syncers.get(MANAGED_ID) !== syncer || this.abort.signal.aborted) return true;
+                if (root.uid !== syncer.pair.remoteUid) {
+                    syncer.status = 'error';
+                    syncer.error = 'Sign in to the account that owns the offline files.';
+                    this.scheduleEmit();
+                    return true;
+                }
+                this.verifiedRoot = root.uid;
+            } catch {
+                this.scheduleTransientRetry();
+                this.online = false;
+                this.scheduleEmit();
+                return false;
+            }
+        }
         const before = syncer.status;
         await syncer.sync(this.abort.signal);
         // syncAll and event callbacks hold snapshots of the syncer list. A
@@ -343,7 +409,7 @@ export class SyncManager {
     // ---- Operations exposed over D-Bus
 
     listPairs(): Pair[] {
-        return this.db.listPairs();
+        return this.db.listPairs().filter(pair => !pair.managed);
     }
 
     /**
@@ -452,6 +518,7 @@ export class SyncManager {
         void this.runSync(syncer);
 
         this.scheduleEmit();
+        this.refreshManaged();
         return pair;
     }
 
@@ -544,7 +611,7 @@ export class SyncManager {
         // Re-read after acquiring the mutation barrier. getPair also returns
         // hidden retained rows, which must not be updated or watched again.
         const existing = this.db.listPairs().find(pair => pair.id === id);
-        if (!existing) {
+        if (!existing || existing.managed) {
             throw new Error(`No such pair: ${id}`);
         }
 
@@ -592,6 +659,7 @@ export class SyncManager {
 
         if (retargeted) {
             logger.info(`Pair ${id} re-targeted; discarding stale sync state`);
+            this.db.clearAvailability(id);
             this.db.clearBase(id);
             this.db.clearRemoteNodes(id);
             this.db.updatePair(id, { treeEventScopeId: null, eventCursor: null, lastSyncAt: null, seeded: false });
@@ -623,10 +691,12 @@ export class SyncManager {
         }
 
         this.scheduleEmit();
+        if (retargeted) this.refreshManaged();
         return updated;
     }
 
     async removePair(id: string, deleteLocalState: boolean): Promise<void> {
+        if (id === MANAGED_ID) throw new Error('Change offline availability in Halyard Drive.');
         return this.mutatePair(id, () => this.performPairRemoval(id, deleteLocalState));
     }
 
@@ -659,6 +729,7 @@ export class SyncManager {
             // re-transferring the lot. The user's files are untouched either way.
             this.db.markPairRemoved(id, true);
         }
+        this.refreshManaged();
         this.scheduleEmit();
     }
 
@@ -726,6 +797,7 @@ export class SyncManager {
 
     getStatus(): Status {
         const account = this.session.isLoggedIn();
+        const managed = this.syncers.get(MANAGED_ID);
         return {
             version: VERSION,
             loggedIn: account,
@@ -733,7 +805,13 @@ export class SyncManager {
             paused: this.paused,
             online: this.online,
             activity: this.activity,
-            pairs: this.db.listPairs().map((pair) => {
+            offlineStorage: managed ? {
+                status: this.paused ? 'paused' : managed.status,
+                error: managed.error,
+                conflicts: this.db.countConflicts(MANAGED_ID),
+                pending: managed.stats.pending,
+            } : null,
+            pairs: this.listPairs().map((pair) => {
                 const syncer = this.syncers.get(pair.id);
                 return {
                     id: pair.id,
@@ -787,6 +865,7 @@ export class SyncManager {
             this.stopWatching(id);
         }
         this.syncers.clear();
+        this.verifiedRoot = undefined;
         this.scheduler = undefined;
         this.activity = null;
         this.cachedEmail = null;

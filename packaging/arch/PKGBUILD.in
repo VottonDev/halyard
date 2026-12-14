@@ -11,6 +11,7 @@ depends=('nodejs>=22.13' 'python' 'python-gobject' 'python-pyfuse3' 'gtk4>=4.10'
          'dbus' 'gnome-keyring' 'xdg-desktop-portal' 'ca-certificates' 'gst-plugins-base' 'gst-plugins-good')
 makedepends=('git' 'bun' 'nodejs>=22.15')
 optdepends=('xdg-desktop-portal-gnome: GNOME background and file chooser portals'
+            'nautilus-python: offline availability menu in GNOME Files'
             'gst-libav: additional video codecs, including H.264 and HEVC')
 # Do not byte-compile Python for the builder's interpreter or strip JS assets.
 options=('!strip' '!debug')

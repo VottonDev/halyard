@@ -11,6 +11,7 @@ depends=('nodejs>=22.13' 'python' 'python-gobject' 'python-pyfuse3' 'gtk4>=4.10'
          'bash' 'glib2' 'gdk-pixbuf2' 'hicolor-icon-theme' 'dconf'
          'dbus' 'gnome-keyring' 'xdg-desktop-portal' 'ca-certificates' 'gst-plugins-base' 'gst-plugins-good')
 optdepends=('xdg-desktop-portal-gnome: GNOME background and file chooser portals'
+            'nautilus-python: offline availability menu in GNOME Files'
             'gst-libav: additional video codecs, including H.264 and HEVC')
 provides=("halyard=$pkgver")
 conflicts=('halyard')

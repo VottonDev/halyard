@@ -510,10 +510,10 @@ test('missing or unexpectedly empty shared-pair local roots never trash remote c
     }
 });
 
-async function waitUntil(predicate: () => boolean): Promise<void> {
-    const deadline = Date.now() + 2_000;
+async function waitUntil(predicate: () => boolean, timeout = 2_000): Promise<void> {
+    const deadline = Date.now() + timeout;
     while (!predicate()) {
-        assert.ok(Date.now() < deadline, 'offline first sync finished within two seconds');
+        assert.ok(Date.now() < deadline, 'offline sync finished before the timeout');
         await new Promise(resolve => setTimeout(resolve, 10));
     }
 }
@@ -1048,4 +1048,72 @@ test('pair checks reject aliases of the staging directory before creating missin
     await fsp.symlink(working, alias);
     await assert.rejects(checkMountOverlap(path.join(alias, 'new', 'sub')), /overlap/);
     await assert.rejects(fsp.stat(path.join(working, 'new')), { code: 'ENOENT' });
+});
+
+test('offline mount reuses a computer folder, respects exceptions and downloads only the selected file', async () => {
+    const drive = new OfflineDrive();
+    const client = drive.asClient();
+    const root = await drive.getMyFilesRootFolder();
+    drive.nodes.set(root.uid, root);
+    drive.nodes.set('docs', folder('docs', root.uid, 'Documents'));
+    drive.nodes.set('archive', folder('archive', root.uid, 'Archives'));
+    drive.putFile('work', 'work.txt', 'version one', 1000, 'rev-one', 'docs');
+    drive.putFile('keep', 'keep.txt', 'keep this', 1000, 'rev-two', 'archive');
+    drive.putFile('skip', 'skip.txt', 'skip this', 1000, 'rev-three', 'archive');
+    const metadata = new Map<string, unknown>();
+    const session = {
+        isLoggedIn: () => true, getClient: () => client, credentials: { uid: 'test' },
+        refreshNodes: async (uids: string[]) => uids.forEach(uid => drive.cache.delete(uid)),
+        async mountMetadata(key: string, value?: unknown) {
+            if (value !== undefined) metadata.set(key, value);
+            return metadata.get(key);
+        },
+    } as unknown as DriveSession;
+    const manager = new SyncManager(session);
+    const db = new SyncDatabase(path.join(testDataHome, 'halyard', 'sync.sqlite'));
+    const localPath = path.join(testDataHome, 'computer-documents');
+    let token = '';
+    const call = async (op: string, args = {}) => JSON.parse(JSON.stringify(await manager.mount.request({
+        op, token, uid: '', revision: '', stage: '', truncate: false, name: '', parent: root.uid, ...args,
+    }, () => [localPath])));
+    try {
+        await manager.start();
+        const pair = await manager.addPair({ localPath, remoteUid: 'docs', remotePath: 'Documents' });
+        await waitUntil(() => db.getBase(pair.id).has('work.txt'));
+        token = (await call('start')).token;
+        await call('list');
+        const work = (await call('list', { parent: 'docs' })).entries[0];
+        assert.equal(work.availability, 'linked');
+        const stage = await call('stage', work);
+        assert.equal(await fsp.readFile(stage.file, 'utf8'), 'version one');
+        await fsp.writeFile(stage.file, 'version two');
+        const saved = await call('save', { ...work, stage: stage.stage });
+        assert.equal(await fsp.readFile(path.join(localPath, 'work.txt'), 'utf8'), 'version two');
+        await call('release', stage);
+        await assert.rejects(call('availability', { ...saved, rule: 'online' }), /Confirm/);
+        assert.deepEqual(drive.downloads, ['work']);
+        const keep = (await call('list', { parent: 'archive' })).entries.find((item: {uid: string}) => item.uid === 'keep');
+        await call('availability', { ...keep, rule: 'offline' });
+        await waitUntil(() => db.getBase('managed-offline').has('Archives/keep.txt'));
+        assert.deepEqual(drive.downloads, ['work', 'keep']);
+        assert.equal(manager.getStatus().pairs.length, 1);
+        await assert.rejects(manager.removePair('managed-offline', true));
+        await call('stop');
+        const managedFile = path.join(db.getPair('managed-offline')!.localPath, 'Archives', 'keep.txt');
+        await fsp.writeFile(managedFile, 'watcher edit');
+        await waitUntil(() => drive.contents.get('keep')?.toString() === 'watcher edit', 10_000);
+        drive.getMyFilesRootFolder = async () => { throw new Error('offline'); };
+        drive.iterateFolderChildrenNodeUids = async function* () { throw new Error('offline'); };
+        token = (await call('start')).token;
+        await call('list');
+        const offline = (await call('list', { parent: 'archive' })).entries.find((item: {uid:string}) => item.uid === 'keep');
+        assert.equal(offline.availability, 'offline');
+        const copy = await call('stage', offline);
+        assert.equal(await fsp.readFile(copy.file, 'utf8'), 'watcher edit');
+        assert.deepEqual(drive.downloads, ['work', 'keep']);
+        assert.deepEqual(drive.trashed, []);
+    } finally {
+        await manager.stop();
+        db.close();
+    }
 });

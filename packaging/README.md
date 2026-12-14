@@ -37,6 +37,8 @@ The package manager checks these versions before installation.
 The [writable mount](../docs/user-guide.md#mounting-my-files) also requires
 FUSE 3, pyfuse3 and Trio. The Arch packages depend on `python-pyfuse3`.
 The Debian package recommends `fuse3`, `python3-pyfuse3` and `python3-trio`.
+The optional GNOME Files menu needs `nautilus-python` on Arch or `python3-nautilus` on Debian and Ubuntu.
+The manual installer adds a **Scripts** shortcut when Python cannot load the Nautilus 4 API.
 Users who omit these packages can still sync folders.
 
 | Distribution | Standard repositories |
