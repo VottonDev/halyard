@@ -44,7 +44,7 @@ const MIME_BY_EXTENSION: Record<string, string> = {
     '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 };
 
-function mediaTypeFor(filePath: string): string {
+export function mediaTypeFor(filePath: string): string {
     return MIME_BY_EXTENSION[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream';
 }
 

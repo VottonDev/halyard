@@ -19,7 +19,7 @@ function fixture() {
         cancelOperation(id: string) { calls.push(['cancel', id]); },
         reset() { calls.push(['reset']); },
     };
-    const iface = new HalyardInterface({ onSignedOut() {} } as any, {
+    const iface = new HalyardInterface({ onSignedOut() {}, mount: { stop() {} } } as any, {
         getClient() { if (!signedIn) throw new Error('Not signed in to Proton Drive'); return {}; },
         async logout() { await signOut; signedIn = false; },
     } as any, () => {}, photos as any, { stop: async () => {} } as any,

@@ -1,0 +1,68 @@
+"""Offline FUSE tests. No kernel mount, session bus or Drive account required."""
+
+import errno
+import importlib.util
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+if importlib.util.find_spec("pyfuse3"):
+    from halyard.mount import Drive, MountItem, WorkingFile, fuse, trio
+
+
+@unittest.skipUnless(importlib.util.find_spec("pyfuse3"), "requires pyfuse3")
+class MountTests(unittest.TestCase):
+    def test_partial_write_never_reaches_drive(self):
+        async def run(directory):
+            service = AsyncMock()
+            drive = Drive(service, "root")
+            inode = drive.remember(MountItem("doc", "root", "notes", False))
+            path = directory / "stage"
+            fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+            drive.files[inode] = WorkingFile("stage", str(path), fd, references=1)
+            original = os.pwrite
+
+            def partial_write(handle, buf, offset):
+                if offset:
+                    raise OSError(errno.ENOSPC, "Full")
+                return original(handle, buf[:2], offset)
+
+            with patch("os.pwrite", partial_write):
+                with self.assertRaises(fuse.FUSEError) as error:
+                    await drive.write(inode, 0, b"new content")
+                self.assertEqual(error.exception.errno, errno.ENOSPC)
+            with self.assertRaises(fuse.FUSEError):
+                await drive.flush(inode)
+            with self.assertRaises(fuse.FUSEError):
+                await drive.fsync(inode, False)
+            service.request.assert_not_called()
+            with patch("halyard.mount.report"):
+                await drive.release(inode)
+            service.request.assert_awaited_once_with("release", stage="stage")
+            self.assertEqual((directory / "stage.recovered/notes").read_bytes(), b"ne")
+
+        with tempfile.TemporaryDirectory() as directory:
+            trio.run(run, Path(directory))
+
+    def test_remote_move_invalidates_old_directory_entry(self):
+        async def run():
+            service = AsyncMock()
+            drive = Drive(service, "root")
+            first = drive.remember(MountItem("a", "root", "A", True))
+            second = drive.remember(MountItem("b", "root", "B", True))
+            service.request.side_effect = [
+                {"entries": [dict(uid="doc", parent="a", name="old", folder=False)]},
+                {"entries": [dict(uid="doc", parent="b", name="new", folder=False)]},
+                {"entries": []},
+            ]
+            await drive.lookup(first, b"old", None)
+            await drive.lookup(second, b"new", None)
+            with self.assertRaises(fuse.FUSEError) as error:
+                await drive.unlink(first, b"old", None)
+            self.assertEqual(error.exception.errno, errno.ENOENT)
+            self.assertEqual((await drive.lookup(first, b"..", None)).st_ino, fuse.ROOT_INODE)
+            self.assertTrue(all(call.args == ("list",) for call in service.request.await_args_list))
+
+        trio.run(run)

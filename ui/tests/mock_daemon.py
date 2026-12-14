@@ -34,6 +34,7 @@ import struct
 import zlib
 import uuid
 import threading
+import tempfile
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -71,6 +72,10 @@ INTROSPECTION = f"""
     <method name="CancelLogin"/>
     <method name="Logout"/>
 
+    <method name="MountOperation">
+      <arg type="s" name="request" direction="in"/>
+      <arg type="s" name="result" direction="out"/>
+    </method>
     <method name="ListPairs">
       <arg type="s" name="pairs" direction="out"/>
     </method>
@@ -757,6 +762,10 @@ class MockDaemon:
         self.video_server = None
         self.video_sessions = {}
         self.state = MockState(args)
+        self.mount_work = tempfile.TemporaryDirectory()
+        self.mount_token = None
+        self.mount_items = {}
+        self.mount_bytes = {}
         self.loop = GLib.MainLoop()
         self.connection: Gio.DBusConnection | None = None
         self.reg_id = 0
@@ -845,7 +854,7 @@ class MockDaemon:
     def _on_method_call(self, connection, sender, object_path, interface_name,
                         method_name, parameters, invocation) -> None:
         args = list(parameters.unpack())
-        log(f"call {method_name}" if "Photo" in method_name else f"call {method_name}{tuple(args) if args else '()'}")
+        log(f"call {method_name}" if "Photo" in method_name or method_name == "MountOperation" else f"call {method_name}{tuple(args) if args else '()'}")
         handler = getattr(self, f"_do_{method_name}", None)
         if handler is None:
             invocation.return_dbus_error(
@@ -943,6 +952,7 @@ class MockDaemon:
             self.emit("LoginStateChanged", {"state": "cancelled", "error": None})
 
     def _do_Logout(self, invocation) -> None:
+        self.mount_token = None
         self.state.logged_in = False
         self.downloads.clear(); self.uploads.clear(); self.video_sessions.clear()
         self.trash_listings.clear(); self.trash_restores.clear()
@@ -1043,6 +1053,50 @@ class MockDaemon:
             self.trash_listings.clear()
             self.emit("TrashRestoresChanged", self.trash_restores)
         self._reply_void(invocation)
+
+    def _do_MountOperation(self, invocation, raw):
+        req = json.loads(raw)
+        op = req["op"]
+        result = {}
+        if not self.state.logged_in:
+            raise ValueError("Sign in first.")
+        if op == "start":
+            self.mount_token = uuid.uuid4().hex
+            result = dict(token=self.mount_token, root="root", path=str(Path.home() / "Halyard Drive"))
+        elif not self.mount_token or req["token"] != self.mount_token:
+            raise ValueError("Mount expired.")
+        elif op == "stop":
+            self.mount_token = None
+        elif req.get("uid") and op in ("stage", "save", "trash", "rename") and (
+            self.mount_items[req["uid"]]["parent"] != req.get("sourceParent", req.get("parent"))
+            or self.mount_items[req["uid"]]["name"] != req.get("sourceName", req.get("name"))
+            or self.mount_items[req["uid"]]["revision"] != req["revision"]
+        ):
+            raise ValueError("The item changed on Drive. Refresh the folder and try again.")
+        elif op == "list":
+            result = dict(entries=[item for item in self.mount_items.values()
+                                   if item["parent"] == req["parent"]])
+        elif op == "stage":
+            stage = uuid.uuid4().hex
+            file = Path(self.mount_work.name) / stage
+            file.write_bytes(b"" if req["truncate"] else self.mount_bytes[req["uid"]])
+            result = dict(stage=stage, file=str(file))
+        elif op in ("save", "mkdir", "rename"):
+            uid = req.get("uid") or uuid.uuid4().hex
+            if op == "save":
+                stage = uuid.UUID(req["stage"]).hex
+                self.mount_bytes[uid] = (Path(self.mount_work.name) / stage).read_bytes()
+            if req.get("target"):
+                self.mount_items.pop(req["target"])
+            result = dict(uid=uid, parent=req["parent"], name=req["name"],
+                          folder=op == "mkdir" or self.mount_items.get(uid, {}).get("folder", False),
+                          size=len(self.mount_bytes.get(uid, b"")), revision=uuid.uuid4().hex)
+            self.mount_items[uid] = result
+        elif op == "trash":
+            self.mount_items.pop(req["uid"])
+        elif op != "release":
+            raise ValueError("Unknown mount operation.")
+        self._reply_json(invocation, result)
 
     def _do_ListPairs(self, invocation) -> None:
         self._reply_json(invocation, self.state.pairs, delay_ms=150)

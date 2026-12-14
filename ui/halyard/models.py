@@ -601,3 +601,18 @@ class VideoPreview:
         else: uri = None
         return cls(id=str(data.get("id") or ""), uid=str(data.get("uid") or ""), status=str(data.get("status") or "failed"),
                    uri=uri, size=int(_as_int(data.get("size"))), error=data.get("error") or None)
+
+
+@dataclass(frozen=True)
+class MountItem:
+    uid: str
+    parent: str
+    name: str
+    folder: bool
+    revision: str = ""
+    size: int = 0
+    mtime: float = 0
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls(**{key: data[key] for key in cls.__dataclass_fields__ if key in data})

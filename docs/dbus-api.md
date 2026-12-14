@@ -26,13 +26,50 @@ rather than as a typed D-Bus struct. Sync state contains nested data that change
 as the API develops. Encoding it as `a{sv}` would make both clients harder to maintain.
 Scalars stay native types.
 
-Times are epoch milliseconds (`number`). Sizes are bytes. `null` is used for
-absent values, never an empty string.
+Times are epoch milliseconds (`number`). Sizes are bytes. Use `null` for
+absent values. Some methods specify an empty string as an explicit input
+or a marker for a folder.
 
 Any method may fail with `io.github.votton.Halyard.Error.Failed` and a
 human-readable message. The UI shows that message verbatim.
 
 ## Methods
+
+### Writable My Files mount
+
+`MountOperation(s request) → s` exchanges JSON with the desktop FUSE helper.
+The daemon owns the SDK and issues one mount token per session.
+Send `op` with each request. After `start`, include the returned `token`.
+The token expires when the user signs out, the service stops or a new
+mount session starts.
+
+A mount item contains `uid`, `parent`, `name`, `folder` (boolean), `revision`
+(empty string for folders), `size` in bytes and `mtime` in epoch milliseconds.
+UIDs, names, stage IDs and revisions are strings. Use the observed revision
+for mutations so the daemon can reject stale requests.
+
+| op | Additional fields | Result |
+|---|---|---|
+| `start` | none | `{token, root, path}` with the My Files UID and local mount path |
+| `list` | `parent` | `{entries: MountItem[]}` for one directory |
+| `stage` | `uid, revision, parent, name, truncate` (boolean flag) | `{stage, file}` with an owner-only working path. Empty UID and revision create a new working file |
+| `save` | `stage, uid, revision, parent, name` | Mount item with the uploaded revision. Use this UID and revision on the next save |
+| `release` | `stage` | `{}`. The helper deletes a clean working copy or keeps unsaved changes |
+| `mkdir` | `parent, name` | Created mount item |
+| `rename` | `uid, revision, sourceParent, sourceName, parent, name, target, targetRevision` | Moved mount item. Parent and name describe the destination. Empty target fields mean no replacement |
+| `trash` | `uid, revision, parent, name` | `{}`. Directories must be empty |
+| `stop` | none | `{}`. Cancels transfers and invalidates the mount |
+
+The daemon checks the source name, parent UID and revision before a change.
+For `rename`, use `sourceParent` and `sourceName` for the original path.
+If the replacement succeeds but backup cleanup fails, the result includes
+a `warning` string. Show this warning. Do not repeat the rename.
+
+The daemon accepts only stage IDs that it generated for this session.
+The helper and daemon share a private working file for each open file.
+They exchange its path and stage ID over D-Bus. File contents stay off the bus.
+The helper runs in the desktop mount namespace. GNOME Files can access the
+mount while the daemon runs in its systemd sandbox.
 
 ### Trash recovery
 
@@ -91,7 +128,7 @@ Listings and up to 20,000 recently listed identities are in memory,
 with no new plaintext metadata persistence.
 
 `StartTrashRestore` requires 1–100 recently listed item UIDs from one source.
-The daemon removes duplicates. It returns promptly while one restore job runs
+The daemon ignores duplicate UIDs. It returns promptly while one restore job runs
 in the background. The daemon refreshes/revalidates nodes before mutation, restores
 selected parents before their children, and includes related photo assets
 (up to 1,000 total items). Selecting a photo companion also follows its main
@@ -101,8 +138,8 @@ A trashed/missing parent produces a per-item failure: restore the parent
 first, or use the web app if the original location is unavailable. The SDK's
 `restoreNodes` restores to original locations. Halyard does not rename, move,
 overwrite, or offer another destination to bypass name collisions. SDK
-per-item errors are retained verbatim. The UI confirms restoration and
-explains ordinary sync and conflict-copy behaviour before submitting.
+errors for each item keep their original text. Before submission, the UI
+asks the user to approve the restore. It explains how sync handles conflicts.
 
 `TrashRestoresChanged(s)` carries the complete `TrashRestore[]` list after state changes.
 The daemon throttles intermediate per-item updates to 250 ms.
@@ -112,8 +149,8 @@ It keeps up to 20 recent jobs in memory and clears them at sign-out.
 Inspect each result. An interrupted submitted batch or a missing
 SDK result is `unknown`. Refresh Trash before retrying.
 
-Cancellation aborts remaining work, retains confirmed results,
-and does not undo restored items. `cancelled` on an item
+Cancellation stops the remaining work. It keeps known results and leaves
+restored items in place. `cancelled` on an item
 means it was not submitted. Cancelling a finished job is a no-op. Sign-out and
 shutdown cancel and await outstanding work.
 
@@ -121,10 +158,9 @@ A daemon crash can leave remote outcomes unknown.
 Refresh Trash after restarting to check those outcomes.
 
 The pinned SDK can synthesise successful results for omitted per-link response
-entries. For every SDK success, Halyard performs one targeted fresh node read
-to confirm the item has left Trash. A failed confirmation or an item still in
-Trash is `unknown`, rather than a claimed success. No confirmation polling is
-added.
+entries. For each success, Halyard reads the node once to check its state.
+If the read fails or the item remains in Trash, the result is `unknown`.
+Halyard does not poll for changes.
 
 Successful/already-live/unconfirmed results invalidate affected SDK metadata.
 For Drive, a normal sync cycle requests actual Drive events. The existing SDK
@@ -273,7 +309,7 @@ instead of re-hashing and re-transferring everything.
 | `CreateRemoteFolder` | `(s parentUid, s name) → s` | the created `RemoteFolder` |
 
 An empty `parentUid` lists folders at the root of My Files followed by accepted
-folders shared with the user. Each category is sorted by name. The UI displays
+folders shared with the user. The daemon sorts each group by name. The UI shows
 the shared folders in a separate **Shared with me** group below My Files.
 Folders only — the picker has no use for files. Pending invitations and shared
 links/bookmarks are not included. Opening a folder lists only its children.
@@ -297,7 +333,7 @@ two-way sync or used for `CreateRemoteFolder`. The daemon enforces this for
 pair creation, retargeting, and each sync cycle. Lost access pauses sync and
 preserves local files and durable sync state.
 
-`CreateRemoteFolder` returns the complete display path and the same sharing
+`CreateRemoteFolder` returns the full folder path and the same sharing
 metadata, including for folders created inside an editable share. An empty
 `parentUid` still creates a folder at the root of My Files.
 
@@ -323,12 +359,12 @@ For these conflicts, the choices have these effects:
 | Resolution | Effect |
 |---|---|
 | `keepLocal` | Renames the preserved local copy to `path`, replacing the file at that local path. Clears both paths' base entries. |
-| `keepRemote` | Keeps the file at `path` and removes the preserved local copy. Clears the preserved path's base entry. |
+| `keepRemote` | Keeps the file at `path` and deletes the preserved local copy. Clears the preserved path's base entry. |
 | `dismiss` | Leaves both files in place. |
 
 Each successful call clears the conflict entry and requests a sync cycle if the pair has an active syncer.
 The cycle follows normal pause and enablement rules.
-Clearing an entry does not confirm that all transfers finished. Check Activity for failures.
+Transfers can continue after the entry clears. Check Activity for failures.
 
 Deletion/edit conflicts keep the edited file at its original path.
 They have no separate preserved copy. For these conflicts, all three values
@@ -346,7 +382,7 @@ only clear the entry. The UI offers `dismiss` as **Keep edited file**.
   "online": true,
   // One representative active folder-sync file, not a transfer list.
   // Folder-sync downloads and photo downloads share a five-file limit.
-  // This object switches to another active file when the displayed file finishes.
+  // This object switches to another active file when the current file finishes.
   "activity": {                       // null when idle
     "pairId": "p_7f3a",
     "kind": "upload",                 // upload|download
@@ -418,7 +454,7 @@ older to fetch.
 ```
 
 `action` gives more detail than the engine's internal actions.
-It distinguishes new downloads from replacements and identifies which side initiated a deletion:
+It distinguishes new downloads from replacements and identifies which side deleted the file first.
 
 | Action | Means |
 |---|---|
@@ -426,7 +462,7 @@ It distinguishes new downloads from replacements and identifies which side initi
 | `updatedLocal` | Drive's copy changed, so the local file was overwritten |
 | `uploaded` | New local file copied to Drive |
 | `updatedRemote` | Local file changed, so Drive was updated |
-| `deletedLocal` | Removed locally because it was removed on Drive |
+| `deletedLocal` | Halyard deleted the local copy after a deletion on Drive |
 | `trashedRemote` | Moved to Drive's Trash because it was deleted locally |
 | `movedLocal` / `movedRemote` | Moved or renamed to match the other side |
 | `createdLocalFolder` / `createdRemoteFolder` | Folder created to match |
@@ -443,7 +479,7 @@ pushing an event per file would flood the bus during a large sync.
 | `Notify` | `(s notification)` | `{ "kind": "info"\|"warning"\|"error", "title": string, "body": string }` |
 
 `StatusChanged` carries the whole status. The UI only needs the latest signal
-to display the current state. Throttling prevents transfer progress from
+to show the current state. Throttling prevents transfer progress from
 saturating the bus.
 
 The UI surfaces `Notify` as a desktop notification via
@@ -550,11 +586,11 @@ type PhotoManagementResult = {
 ```
 
 The UI processes larger selections in sequential calls of 25 photos,
-with a unique operation ID per call. It keeps confirmed outcomes across batches,
+with a unique operation ID per call. It keeps known outcomes across batches,
 stops sending new batches on cancellation or a request error, and refreshes once
 at the end. Management calls allow five minutes for fresh metadata, related
 assets and preservation. Cancellation remains available while waiting.
-Only confirmed album additions clear their selection.
+The UI clears the selection only for successful album additions.
 
 Albums include accepted albums shared with the user. `canWrite` reflects the
 highest accessible SDK role, including inherited editor/admin access. Only
@@ -579,14 +615,15 @@ then become available on reload.
 Favourites use `updatePhotos` with `PhotoTag.Favorites` on the main photo, leaving
 other tags and related-file tags intact. Favouriting an owned album-only photo
 saves it to the timeline while retaining its album membership. Add includes
-related assets through the SDK. Remove explicitly includes related assets and
-saves album-only photos to the timeline first (copying shared-volume photos).
-If preservation cannot be confirmed, that photo's membership is kept. Removing
-membership does not trash or delete originals.
+related assets through the SDK. The `remove` action also includes related assets.
+First, it saves album-only photos to the timeline. It copies photos from
+shared volumes. If Halyard cannot check that a photo is safe, it keeps the
+photo in the album. The `remove` action never deletes originals.
 
-Adding a photo already in an album is a confirmed no-op only when fresh metadata
-also confirms its related assets are members. Otherwise SDK errors remain errors.
-After additions the UI clears confirmed items from selection, retaining failed
+If the album already contains the photo, Halyard checks the latest metadata.
+It reports success only if the album also contains all related assets.
+Otherwise it reports the SDK error.
+After additions the UI clears successful items from selection, retaining failed
 or unconfirmed items and keeping selection mode available for the next batch.
 Error details offer dismissal without changing any mutation result.
 
@@ -605,7 +642,7 @@ aborts supported steps and preserves completed results. Every selected main
 photo has a result. Missing SDK results and interrupted requests are errors,
 never fabricated successes.
 
-A failed main-photo removal can include partially removed linked memberships.
+If the main photo stays in the album, some linked assets can still leave it.
 Reload before retrying unconfirmed changes.
 The GTK gallery and preview offer details identifying each failed photo.
 
@@ -712,10 +749,10 @@ type VideoPreview = {
 ```
 
 `TrashPhotos` accepts 1 to 100 selected photo/video uids and includes their
-related assets (up to 1,000 files). Every node is validated as a photo before
-any mutation. Folders and albums are refused. The SDK moves them to Trash,
-where Proton Drive can restore them. Local downloaded copies are untouched.
-This is not permanent deletion.
+related assets (up to 1,000 files). The daemon checks that each node is a
+photo before it makes any changes. It rejects folders and albums. The SDK
+moves the selected photos and their related assets to Trash. You can restore
+them from Proton Drive. The operation leaves local copies intact.
 
 The UI requires a destructive-action
 confirmation. Results cover individual assets, including partial failures.

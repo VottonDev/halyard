@@ -1,0 +1,316 @@
+import { NodeType, type NodeEntity } from '@protontech/drive-sdk';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import { constants } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable, Writable } from 'node:stream';
+import { finished } from 'node:stream/promises';
+import { dataDir } from '../config.js';
+import { mediaTypeFor } from '../engine/execute.js';
+import { downloadSlots } from './downloadSlots.js';
+import type { DriveSession } from './session.js';
+
+const mountPath = path.join(os.homedir(), 'Halyard Drive');
+const work = path.join(dataDir, '.halyard', 'mount');
+const changed = 'The item changed on Drive. Refresh the folder and try again.';
+
+function checkPath(local: string): void {
+    const inside = (a: string, b: string) => a === b || a.startsWith(path.join(b, '/'));
+    if (inside(local, mountPath) || inside(mountPath, local) || inside(local, work) || inside(work, local)) {
+        throw new Error('The mount and its working files cannot overlap a synced folder.');
+    }
+}
+
+/** Check aliases before recursive mkdir can create anything on Drive. */
+export async function checkMountOverlap(local: string): Promise<void> {
+    checkPath(local);
+    let parent = local;
+    while (true) {
+        try {
+            const real = await fs.realpath(parent);
+            checkPath(path.resolve(real, path.relative(parent, local)));
+            return;
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === path.dirname(parent)) throw error;
+            parent = path.dirname(parent);
+        }
+    }
+}
+
+function validName(name: string): boolean {
+    return typeof name === 'string' && !!name && name !== '.' && name !== '..' &&
+        !/[\/\0]/.test(name) && Buffer.byteLength(name) <= 255;
+}
+
+function describe(node: NodeEntity) {
+    const folder = node.type === NodeType.Folder;
+    const revision = node.activeRevision;
+    if (!node.name.ok || !validName(node.name.value) || node.trashTime ||
+        (!folder && (node.type !== NodeType.File || !revision?.uid || revision.claimedSize == null))) return null;
+    return { uid: node.uid, parent: node.parentUid, name: node.name.value, folder,
+        revision: revision?.uid ?? '', size: revision?.claimedSize ?? 0,
+        mtime: (revision?.claimedModificationTime ?? node.modificationTime).getTime() };
+}
+
+type Item = NonNullable<ReturnType<typeof describe>>;
+type Request = { op: string; token: string; parent: string; name: string; uid: string;
+    revision: string; stage: string; truncate: boolean; target?: string; targetRevision?: string;
+    sourceParent?: string; sourceName?: string };
+
+class Mount {
+    readonly token = randomUUID();
+    readonly abort = new AbortController();
+    readonly items = new Map<string, Item>();
+    readonly stages = new Map<string, string>();
+    constructor(readonly root: string, readonly work: string, readonly session: DriveSession) {}
+
+    async current(uid: string, revision?: string): Promise<Item> {
+        const item = this.items.get(uid);
+        if (!item) throw new Error(changed);
+        await this.session.refreshNodes([uid]);
+        const current = describe(await this.session.getClient().getNode(uid));
+        if (!current || current.parent !== item.parent || current.name !== item.name ||
+            current.revision !== item.revision || (revision !== undefined && current.revision !== revision)) {
+            throw new Error(changed);
+        }
+        this.abort.signal.throwIfAborted();
+        return current;
+    }
+
+    async source(req: Request) {
+        const item = await this.current(req.uid, req.revision);
+        // A fresh listing of another directory can update the same UID while
+        // the kernel still has the original directory entry.
+        const parent = req.op === 'rename' ? req.sourceParent : req.parent;
+        const name = req.op === 'rename' ? req.sourceName : req.name;
+        if (item.parent !== parent || item.name !== name) throw new Error(changed);
+        return item;
+    }
+
+    async folder(uid: string): Promise<void> {
+        if (uid !== this.root && !(await this.current(uid)).folder) throw new Error(changed);
+    }
+
+    async list(parent: string) {
+        await this.folder(parent);
+        const client = this.session.getClient();
+        const uids = [];
+        for await (const uid of client.iterateFolderChildrenNodeUids(parent, undefined, this.abort.signal)) uids.push(uid);
+        const entries: Item[] = [];
+        if (uids.length) {
+            await this.session.refreshNodes(uids);
+            for await (const node of client.iterateNodes(uids, this.abort.signal)) {
+                if ('missingUid' in node) continue;
+                const item = describe(node);
+                if (!item || item.parent !== parent) continue;
+                this.items.set(item.uid, item);
+                entries.push(item);
+            }
+        }
+        return { entries };
+    }
+
+    async stage(req: Request) {
+        const item = req.uid ? await this.source(req) : null;
+        if (item?.folder) throw new Error(changed);
+        const stage = randomUUID();
+        const file = path.join(this.work, stage);
+        const handle = await fs.open(file, 'wx', 0o600);
+        try {
+            if (item && req.truncate !== true) {
+                const signal = this.abort.signal;
+                await downloadSlots.run(async () => {
+                    const client = this.session.getClient();
+                    const output = handle.createWriteStream();
+                    output.on('error', () => {});
+                    try {
+                        const downloader = await client.getFileRevisionDownloader(item.revision, signal);
+                        const transfer = downloader.downloadToStream(Writable.toWeb(output) as WritableStream);
+                        await transfer.completion();
+                        if (transfer.isDownloadCompleteWithSignatureIssues()) throw new Error('File verification failed.');
+                        if (!output.writableEnded) output.end();
+                        await finished(output);
+                    } finally { output.destroy(); }
+                }, signal);
+                if ((await fs.stat(file)).size !== item.size) throw new Error('Incomplete download.');
+            }
+            this.abort.signal.throwIfAborted();
+            this.stages.set(stage, req.uid);
+            return { stage, file };
+        } catch (error) {
+            await fs.rm(file, { force: true });
+            throw error;
+        } finally { await handle.close(); }
+    }
+
+    async save(req: Request) {
+        if (!this.stages.has(req.stage) || this.stages.get(req.stage) !== req.uid) throw new Error(changed);
+        if (req.uid) {
+            if ((await this.source(req)).folder) throw new Error(changed);
+        } else {
+            await this.folder(req.parent);
+        }
+        const handle = await fs.open(path.join(this.work, req.stage), constants.O_RDONLY | constants.O_NOFOLLOW);
+        try {
+            const stats = await handle.stat();
+            if (!stats.isFile() || stats.nlink !== 1) throw new Error('Invalid working file.');
+            const metadata = { mediaType: mediaTypeFor(req.name), expectedSize: stats.size, modificationTime: stats.mtime };
+            const client = this.session.getClient();
+            const signal = this.abort.signal;
+            signal.throwIfAborted();
+            const uploader = req.uid
+                ? await client.getFileRevisionUploader(req.uid, metadata, signal)
+                : await client.getFileUploader(req.parent, req.name, metadata, signal);
+            const stream = Readable.toWeb(handle.createReadStream()) as unknown as ReadableStream;
+            const transfer = await uploader.uploadFromStream(stream, [], () => {});
+            const result = await transfer.completion();
+            const item = { uid: result.nodeUid, parent: req.parent, name: req.name, folder: false,
+                revision: result.nodeRevisionUid, size: stats.size, mtime: stats.mtimeMs };
+            this.items.set(item.uid, item);
+            this.stages.set(req.stage, item.uid);
+            return item;
+        } finally { await handle.close(); }
+    }
+
+    async trash(item: Item) {
+        const client = this.session.getClient();
+        if (item.folder) {
+            for await (const _ of client.iterateFolderChildrenNodeUids(item.uid, undefined, this.abort.signal)) {
+                throw new Error('The folder is not empty.');
+            }
+        }
+        for await (const result of client.trashNodes([item.uid], this.abort.signal)) {
+            if (!result.ok) throw result.error;
+            // The SDK treats a missing per-item response as success.
+            await this.session.refreshNodes([item.uid]);
+            if (result.uid !== item.uid || !(await client.getNode(item.uid)).trashTime) {
+                throw new Error('Could not confirm the deletion. Check Drive Trash.');
+            }
+            this.items.delete(item.uid);
+            return;
+        }
+        throw new Error(changed);
+    }
+
+    async rename(req: Request) {
+        const client = this.session.getClient();
+        await this.folder(req.parent);
+        const item = await this.source(req);
+        // Editors commonly save by renaming a temporary file over the original.
+        // Keep the original in Drive until its replacement is in place.
+        const target = req.target ? await this.current(req.target, req.targetRevision) : null;
+        if (target && (target.folder || item.folder || target.parent !== req.parent ||
+            target.name !== req.name || target.uid === item.uid)) throw new Error(changed);
+        const backup = '.halyard-save-' + randomUUID();
+        if (target) await client.renameNode(target.uid, backup);
+        let moved = false;
+        try {
+            if (item.parent !== req.parent) {
+                for await (const result of client.moveNodes([item.uid], req.parent, this.abort.signal)) {
+                    if (!result.ok) throw result.error;
+                    moved = true;
+                }
+                if (!moved) throw new Error(changed);
+            }
+            if (item.name !== req.name) await client.renameNode(item.uid, req.name);
+        } catch (error) {
+            if (moved && item.parent) {
+                for await (const result of client.moveNodes([item.uid], item.parent)) {
+                    if (!result.ok) throw result.error;
+                }
+            }
+            if (target) await client.renameNode(target.uid, target.name);
+            throw error;
+        }
+        Object.assign(item, { name: req.name, parent: req.parent });
+        this.items.set(item.uid, item);
+        if (target) {
+            target.name = backup;
+            this.items.set(target.uid, target);
+            try {
+                await this.trash(await this.current(target.uid));
+            } catch {
+                // The replacement already committed. Returning an error would
+                // invite an editor to retry a move whose source no longer exists.
+                return { ...item, warning: `File saved. Check the backup ${backup} in this folder or Drive Trash.` };
+            }
+        }
+        return item;
+    }
+
+    async run(req: Request) {
+        if (['mkdir', 'save', 'rename'].includes(req.op) && !validName(req.name)) throw new Error('Invalid filename.');
+        switch (req.op) {
+            case 'list': return this.list(req.parent);
+            case 'stage': return this.stage(req);
+            case 'release':
+                this.stages.delete(req.stage);
+                return {};
+            case 'save': return this.save(req);
+            case 'mkdir': {
+                await this.folder(req.parent);
+                const item = describe(await this.session.getClient().createFolder(req.parent, req.name));
+                if (!item) throw new Error(changed);
+                this.items.set(item.uid, item);
+                return item;
+            }
+            case 'trash':
+                await this.trash(await this.source(req));
+                return {};
+            case 'rename': return this.rename(req);
+            default: throw new Error('Unknown mount operation.');
+        }
+    }
+}
+
+export class DriveMount {
+    private active?: Mount;
+    private generation = 0;
+    private pending = new Set<Promise<unknown>>();
+    constructor(private readonly session: DriveSession) {}
+
+    async stop(): Promise<void> {
+        this.generation++;
+        this.active?.abort.abort();
+        this.active = undefined;
+        // createFolder and renameNode cannot be cancelled. Let them settle
+        // before the SDK signs out or another mount starts.
+        await Promise.allSettled(this.pending);
+    }
+
+    async request(req: Request, pairs: () => string[]) {
+        if (!req || typeof req.op !== 'string') throw new Error('Invalid mount request.');
+        if (req.op === 'start') {
+            const stopping = this.stop();
+            const generation = this.generation;
+            await stopping;
+            const client = this.session.getClient();
+            for (const local of pairs()) await checkMountOverlap(local);
+            const root = await client.getMyFilesRootFolder();
+            await fs.mkdir(work, { mode: 0o700, recursive: true });
+            if (generation !== this.generation || client !== this.session.getClient()) throw new Error(changed);
+            this.active = new Mount(root.uid, work, this.session);
+            return { token: this.active.token, root: root.uid, path: mountPath };
+        }
+        const mount = this.active;
+        if (!mount || req.token !== mount.token) throw new Error('Mount expired. Mount Halyard Drive again.');
+        if (req.op === 'stop') {
+            await this.stop();
+            return {};
+        }
+        this.session.getClient();
+        if (['stage', 'save', 'trash', 'rename'].includes(req.op) &&
+            (typeof req.uid !== 'string' || typeof req.revision !== 'string' ||
+                (req.target && typeof req.targetRevision !== 'string'))) throw new Error('Invalid mount request.');
+        const operation = mount.run(req);
+        this.pending.add(operation);
+        try {
+            const result = await operation;
+            mount.abort.signal.throwIfAborted();
+            return result;
+        } finally {
+            this.pending.delete(operation);
+        }
+    }
+}

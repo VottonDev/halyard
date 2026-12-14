@@ -103,6 +103,7 @@ export class HalyardInterface extends Interface {
         if (this.signingOut) fail(new Error('Sign-out is already in progress.'));
         this.signingOut = true;
         try {
+            await this.manager.mount.stop();
             await this.trash.stop(true);
             await this.downloads.stop(true);
             await this.uploads.stop(true);
@@ -115,6 +116,16 @@ export class HalyardInterface extends Interface {
         } catch (error) {
             fail(error);
         } finally { this.signingOut = false; }
+    }
+
+    async MountOperation(request: string): Promise<string> {
+        try {
+            if (this.signingOut) throw new Error('Sign-out in progress.');
+            return JSON.stringify(await this.manager.mount.request(JSON.parse(request),
+                () => this.manager.getStatus().pairs.map(pair => pair.localPath)));
+        } catch (error) {
+            return fail(error);
+        }
     }
 
     // ---- Pairs
@@ -490,6 +501,7 @@ HalyardInterface.configureMembers({
         CancelLogin: { inSignature: '', outSignature: '' },
         Logout: { inSignature: '', outSignature: '' },
 
+        MountOperation: { inSignature: 's', outSignature: 's' },
         ListPairs: { inSignature: '', outSignature: 's' },
         AddPair: { inSignature: 's', outSignature: 's' },
         UpdatePair: { inSignature: 'ss', outSignature: 's' },

@@ -136,7 +136,7 @@ test('the D-Bus Trash boundary rejects malformed requests and blocks new work th
         async logout() { loggedIn = false; },
     };
     const downloads = { async stop() { await cleanup; stopped = true; } };
-    const iface = new HalyardInterface({ onSignedOut() {} } as never, session as never, () => {},
+    const iface = new HalyardInterface({ onSignedOut() {}, mount: { stop() {} } } as never, session as never, () => {},
         { reset() {} } as never, downloads as never, { async stop() {} } as never, { async stop() {} } as never, trash);
     const page = JSON.parse(await iface.ListTrash(JSON.stringify({ source: 'drive', requestId: 'ipc' })));
     assert.equal(page.items[0].name, 'notes.txt');
@@ -260,6 +260,11 @@ class OfflineDrive {
         this.nodeEvent(node, DriveEventType.NodeCreated);
         return node;
     }
+    async getFileRevisionDownloader(revision: string) {
+        const node = [...this.nodes.values()].find(item => item.activeRevision?.uid === revision);
+        assert.ok(node);
+        return this.getFileDownloader(node.uid);
+    }
     async getFileDownloader(uid: string) {
         this.downloads.push(uid);
         const content = this.contents.get(uid)!;
@@ -270,7 +275,7 @@ class OfflineDrive {
                     const writer = stream.getWriter();
                     await writer.write(content);
                     await writer.close();
-                    progress(content.length);
+                    progress?.(content.length);
                 })();
                 return { completion: () => completion, isDownloadCompleteWithSignatureIssues: () => false };
             },
@@ -305,9 +310,22 @@ class OfflineDrive {
         assert.ok(node.name.ok);
         return this.uploader(uid, node.parentUid!, node.name.value, metadata);
     }
+    async renameNode(uid: string, name: string) {
+        const node = { ...this.nodes.get(uid)!, name: { ok: true as const, value: name } };
+        this.nodes.set(uid, node);
+        return node;
+    }
+    async *moveNodes(uids: string[], parentUid: string) {
+        for (const uid of uids) {
+            this.nodes.set(uid, { ...this.nodes.get(uid)!, parentUid });
+            yield { uid, ok: true };
+        }
+    }
     async *trashNodes(uids: string[]) {
         for (const uid of uids) {
             this.trashed.push(uid);
+            const node = this.nodes.get(uid);
+            if (node) this.nodes.set(uid, { ...node, trashTime: new Date() });
             yield { uid, ok: true };
         }
     }
@@ -922,4 +940,112 @@ test('failed remote trash retains child and ancestor base without blocking unrel
         assert.deepEqual(requested, ['child', 'other']);
         assert.deepEqual([...db.getBase(pair.id).keys()].sort(), ['folder', 'folder/file.txt']);
     });
+});
+
+test('mount reads on demand, verifies revisions before mutation, and keeps failed writes', async () => {
+    const { DriveMount } = await import('../src/drive/mount.js');
+    const drive = new OfflineDrive();
+    const client = drive.asClient();
+    const mount = new DriveMount({
+        getClient: () => client,
+        refreshNodes: async (uids: string[]) => uids.forEach(uid => drive.cache.delete(uid)),
+    } as unknown as DriveSession);
+    let token = '';
+    const call = async (op: string, args = {}, pairs: string[] = []) => {
+        const request = { op, token, uid: '', revision: '', stage: '', truncate: false, name: '', parent: 'own~root', ...args };
+        return JSON.parse(JSON.stringify(await mount.request(request, () => pairs)));
+    };
+    await assert.rejects(call('start', {}, [path.join(os.homedir(), 'Halyard Drive', 'sub')]), /overlap/);
+    token = (await call('start')).token;
+    drive.putFile('doc', 'notes', 'original', 1000, 'v1', 'own~root');
+    const { entries } = await call('list');
+    assert.equal(entries.length, 1);
+    assert.deepEqual(drive.downloads, []);
+    const item = entries[0];
+    const { stage, file } = await call('stage', item);
+    assert.equal(await fsp.readFile(file, 'utf8'), 'original');
+    assert.equal((await fsp.stat(file)).mode & 0o777, 0o600);
+    await fsp.writeFile(file, 'local');
+    const saved = await call('save', { ...item, stage });
+    assert.equal(drive.contents.get('doc')!.toString(), 'local');
+    assert.notEqual(saved.revision, 'v1');
+    drive.putFile('doc', 'notes', 'another device', 2000, 'v3', 'own~root');
+    await assert.rejects(call('save', { ...saved, stage }), /changed/);
+    await assert.rejects(call('trash', saved), /changed/);
+    assert.deepEqual(drive.trashed, []);
+    assert.equal(await fsp.readFile(file, 'utf8'), 'local');
+    await assert.rejects(call('save', { ...saved, stage: '../x' }), /changed/);
+    await assert.rejects(call('mkdir', { name: '../escape' }), /Invalid/);
+    const dir = await call('mkdir', { name: 'new' });
+    const empty = await call('stage', { truncate: true });
+    const created = await call('save', { stage: empty.stage, name: 'empty', parent: dir.uid });
+    await assert.rejects(call('trash', dir), /not empty/);
+    await call('trash', created);
+    assert.deepEqual(drive.trashed, [created.uid]);
+    await call('stop');
+    await assert.rejects(call('list'), /expired/);
+});
+
+test('mount replacement restores the original on failure and moves without transferring bytes', async () => {
+    const { DriveMount } = await import('../src/drive/mount.js');
+    const drive = new OfflineDrive();
+    const client = drive.asClient();
+    const mount = new DriveMount({
+        getClient: () => client,
+        refreshNodes: async (uids: string[]) => uids.forEach(uid => drive.cache.delete(uid)),
+    } as unknown as DriveSession);
+    const request = { token: '', uid: '', revision: '', stage: '', truncate: false, name: '', parent: 'own~root' };
+    const call = (op: string, args = {}) => mount.request({ ...request, op, ...args }, () => []);
+    const session = await call('start');
+    assert.ok(session.token);
+    request.token = session.token;
+    drive.nodes.set('folder', folder('folder', request.parent, 'folder'));
+    drive.putFile('draft', 'temp', 'new', 1000, 'draft-v1', request.parent);
+    drive.putFile('doc', 'notes', 'original', 1000, 'doc-v1', 'folder');
+    await call('list');
+    await call('list', { parent: 'folder' });
+    const rename = { uid: 'draft', revision: 'draft-v1', sourceParent: request.parent, sourceName: 'temp', parent: 'folder',
+        name: 'notes', target: 'doc', targetRevision: 'doc-v1' };
+    const original = drive.renameNode.bind(drive);
+    drive.renameNode = async (uid, name) => {
+        if (uid === 'draft') throw new Error('rename failed');
+        return original(uid, name);
+    };
+    await assert.rejects(call('rename', rename), /rename failed/);
+    assert.equal(drive.nodes.get('draft')?.parentUid, request.parent);
+    assert.deepEqual(drive.nodes.get('doc')?.name, { ok: true, value: 'notes' });
+    assert.deepEqual(drive.trashed, []);
+    drive.renameNode = original;
+    await call('rename', rename);
+    assert.equal(drive.nodes.get('draft')?.parentUid, 'folder');
+    assert.deepEqual(drive.nodes.get('draft')?.name, { ok: true, value: 'notes' });
+    assert.deepEqual(drive.trashed, ['doc']);
+    assert.deepEqual(drive.downloads, []);
+    assert.deepEqual(drive.uploads, []);
+    await assert.rejects(call('trash', { uid: 'draft', revision: 'draft-v1', name: 'temp' }), /changed/);
+    await assert.rejects(call('rename', rename), /changed/);
+    drive.trashNodes = async function* (uids) { yield { uid: uids[0], ok: true }; };
+    await assert.rejects(call('trash', { uid: 'draft', revision: 'draft-v1', parent: 'folder', name: 'notes' }), /confirm/);
+    await mount.stop();
+});
+
+test('sign-out cancels an in-flight mount start even if the client object survives', async () => {
+    const { DriveMount } = await import('../src/drive/mount.js');
+    const drive = new OfflineDrive();
+    const client = drive.asClient();
+    const mount = new DriveMount({ getClient: () => client } as DriveSession);
+    const request = { op: 'start', token: '', uid: '', revision: '', stage: '', truncate: false, name: '', parent: '' };
+    const starting = mount.request(request, () => []);
+    await mount.stop();
+    await assert.rejects(starting, /changed/);
+});
+
+test('pair checks reject aliases of the staging directory before creating missing descendants', async () => {
+    const { checkMountOverlap } = await import('../src/drive/mount.js');
+    const alias = path.join(testDataHome, 'mount-alias');
+    const working = path.join(testDataHome, 'halyard/.halyard/mount');
+    await fsp.mkdir(working, { recursive: true });
+    await fsp.symlink(working, alias);
+    await assert.rejects(checkMountOverlap(path.join(alias, 'new', 'sub')), /overlap/);
+    await assert.rejects(fsp.stat(path.join(working, 'new')), { code: 'ENOENT' });
 });

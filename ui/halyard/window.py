@@ -16,6 +16,7 @@ from .login_view import LoginView
 from .models import STATUS_ERROR, Pair, Status
 from .pair_dialog import PairDialog
 from .pairs_view import PairsView
+from .mount_row import MountRow
 from .photos_view import PhotosView, PhotoPreviewPage
 from .photo_transfers_view import PhotoTransfersView
 from .preferences import PreferencesDialog
@@ -69,6 +70,7 @@ class HalyardWindow(Adw.ApplicationWindow):
             self._refresh_everything()
 
     def _on_destroy(self, *_):
+        self._mount.stop()
         if self._trash_page: self._trash_page.dispose()
         if self._preview_page: self._preview_page.reset()
         self._photos_view.dispose()
@@ -168,6 +170,12 @@ class HalyardWindow(Adw.ApplicationWindow):
         self._stack.add_named(self._login_view, "login")
 
         self._pairs_view = PairsView()
+        self._mount = MountRow(self.toast)
+        mount_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE,
+                                 margin_top=12, margin_start=18, margin_end=18)
+        mount_list.add_css_class("boxed-list")
+        mount_list.append(self._mount)
+        self._pairs_view.prepend(mount_list)
         self._pairs_view.connect("add-requested",
                                  lambda *_: self._open_pair_dialog())
         self._pairs_view.connect("edit-requested", self._on_edit_pair)
@@ -427,6 +435,7 @@ class HalyardWindow(Adw.ApplicationWindow):
         if self._last_account_state != self._account_logged_in:
             self._last_account_state = self._account_logged_in
             if not self._account_logged_in:
+                self._mount.stop()
                 if self._trash_page: self._trash_page.reset()
                 self._photos_view.reset()
                 self._transfers_view.reset()
@@ -759,9 +768,19 @@ class HalyardWindow(Adw.ApplicationWindow):
         """A tray changes what closing the window means, so it is shown."""
         self._tray_available = available
 
+    def mount_blocks_quit(self) -> bool:
+        if not self._mount.process:
+            return False
+        self.present_home()
+        self.present()
+        self.toast("Unmount Halyard Drive before you quit Halyard.")
+        return True
+
     def _on_close_request(self, _window) -> bool:
         self._save_window_state()
 
+        if not self._tray_available and self.mount_blocks_quit():
+            return True
         if self._closing:
             return False
 

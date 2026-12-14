@@ -5,6 +5,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 import { VERSION } from '../config.js';
+import { DriveMount, checkMountOverlap } from '../drive/mount.js';
 import { requireWritableFolder } from '../drive/folders.js';
 import type { DriveSession } from '../drive/session.js';
 import { getLogger } from '../log.js';
@@ -68,7 +69,10 @@ export class SyncManager {
     private notifyListeners: Array<(kind: 'info' | 'warning' | 'error', title: string, body: string) => void> = [];
     private emitTimer?: NodeJS.Timeout;
 
+    readonly mount: DriveMount;
+
     constructor(private readonly session: DriveSession) {
+        this.mount = new DriveMount(session);
         this.paused = this.db.getSetting('paused') === '1';
     }
 
@@ -481,6 +485,7 @@ export class SyncManager {
     ): Promise<string> {
         const localPath = path.resolve(rawLocalPath.replace(/^~(?=$|\/)/, process.env.HOME ?? '~'));
 
+        await checkMountOverlap(localPath);
         const stats = await fsp.stat(localPath).catch(() => null);
         if (!stats) {
             await fsp.mkdir(localPath, { recursive: true });
@@ -488,6 +493,7 @@ export class SyncManager {
             throw new Error(`${localPath} is not a folder`);
         }
 
+        await checkMountOverlap(localPath);
         for (const existing of this.db.listPairs()) {
             if (existing.id === ignorePairId) {
                 continue;
@@ -788,6 +794,7 @@ export class SyncManager {
     }
 
     async stop(): Promise<void> {
+        await this.mount.stop();
         this.abort.abort();
         this.clearTransientRetry();
         if (this.periodic) {

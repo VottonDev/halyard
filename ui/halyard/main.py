@@ -226,7 +226,8 @@ class HalyardApplication(Adw.Application):
             self._client.set_paused(False)
         elif action == "quit":
             # Quits this UI process only; the daemon keeps syncing.
-            self.quit()
+            if not self._window or not self._window.mount_blocks_quit():
+                self.quit()
 
     # -- chrome ----------------------------------------------------------
 
