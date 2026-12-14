@@ -96,6 +96,28 @@ class MountTests(unittest.TestCase):
 
         trio.run(run)
 
+    def test_pending_badges_use_listing_until_refresh(self):
+        async def run():
+            service = AsyncMock()
+            drive = Drive(service, "root")
+            service.request.side_effect = [
+                {"entries": [dict(uid=str(n), parent="root", name=str(n), folder=False,
+                                  availability="pending", revision="original") for n in range(256)]},
+                dict(availability="offline", rule="offline", linked=False),
+            ]
+            await drive.listing(fuse.ROOT_INODE)
+            for n in range(256):
+                badge = await drive.getxattr(drive.inodes[str(n)], b"user.halyard.badge", None)
+                self.assertIn(b"pending", badge)
+            self.assertEqual(service.request.await_count, 1)
+            inode = drive.inodes["0"]
+            await drive.getxattr(inode, b"user.halyard.status", None)
+            self.assertIn(b"offline", await drive.getxattr(inode, b"user.halyard.badge", None))
+            self.assertEqual(drive.nodes[inode].revision, "original")
+            self.assertEqual(service.request.await_count, 2)
+
+        trio.run(run)
+
     def test_remote_move_invalidates_old_directory_entry(self):
         async def run():
             service = AsyncMock()

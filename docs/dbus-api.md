@@ -72,6 +72,8 @@ Listed items also include these fields. The helper exposes this JSON in `user.ha
 GNOME Files reads `user.halyard.badge` for the status icon.
 It provides `availability`, `rule` and `linked` from a recent directory listing or a status request.
 The UI emits `io.github.votton.Halyard.RefreshBadges(b pendingOnly)` at `/io/github/votton/Halyard`.
+GNOME Files uses the listing even for pending downloads.
+After the signal, it reads `user.halyard.status` for each affected item.
 A true value refreshes pending downloads. A false value refreshes all known items after a setting change.
 
 Read `user.halyard.availability` for the state and `user.halyard.rule` for the setting.

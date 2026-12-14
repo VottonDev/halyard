@@ -1176,6 +1176,9 @@ test('mount reuses 10,000 entries across restarts and loads only changed nodes f
     drive.emit({ type: DriveEventType.NodeDeleted, nodeUid: 'f3' } as DriveEvent);
     await mount.events('shared');
     assert.deepEqual((await call('list', 'other')).entries, []);
+    drive.nodeEvent(drive.putFile('f3', 'restored', 'y', 3, 'v3', 'other'), DriveEventType.NodeCreated);
+    await mount.events('shared');
+    assert.equal((await call('list', 'other')).entries[0].name, 'restored');
     assert.deepEqual(drive.enumerated, [root.uid, 'docs', 'other']);
     drive.emit({ type: DriveEventType.NodeDeleted, nodeUid: 'docs' } as DriveEvent);
     await mount.events('shared');
@@ -1215,4 +1218,40 @@ test('mount discards listings made before its first successful event cursor', as
     await cache.update();
     const entries = await cache.list('root', await cache.read('root'), async () => [{ uid: 'new' }], async () => []);
     assert.deepEqual(entries, [{ uid: 'new' }]);
+});
+
+test('cached availability observes new rules, exclusions and pair removal on conditional opens', async () => {
+    const { DriveMount } = await import('../src/drive/mount.js');
+    const drive = new OfflineDrive();
+    const root = await drive.getMyFilesRootFolder();
+    drive.nodes.set(root.uid, root);
+    drive.putFile('doc', 'file.txt', 'x', 1, 'v1', root.uid);
+    const db = new SyncDatabase(':memory:');
+    const client = drive.asClient();
+    const mount = new DriveMount({ getClient: () => client, refreshNodes: async () => {} } as unknown as DriveSession,
+        { db, watched: true, set: async () => {} });
+    let token = '';
+    const call = async (op: string, version?: string) => JSON.parse(JSON.stringify(
+        await mount.request({ op, parent: root.uid, uid: '', token, version, stage: '',
+            revision: '', name: '', truncate: false }, () => [])));
+    try {
+        token = (await call('start')).token;
+        const { version, entries } = await call('list');
+        assert.equal(entries[0].availability, 'online');
+        assert.ok((await call('list', version)).unchanged);
+        const pair = { ...pairFor(testDataHome), remoteUid: root.uid, seeded: false };
+        db.insertPair(pair);
+        assert.equal((await call('list', version)).entries[0].availability, 'pending');
+        db.setAvailability(pair.id, 'doc', 'online');
+        assert.equal((await call('list', version)).entries[0].availability, 'online');
+        db.clearAvailability(pair.id);
+        assert.equal((await call('list', version)).entries[0].availability, 'pending');
+        db.updatePair(pair.id, { excludes: ['*.txt'] });
+        assert.equal((await call('list', version)).entries[0].availability, 'online');
+        db.markPairRemoved(pair.id, true);
+        assert.equal((await call('list', version)).entries[0].linked, false);
+    } finally {
+        await mount.stop();
+        db.close();
+    }
 });

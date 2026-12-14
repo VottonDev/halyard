@@ -109,6 +109,20 @@ def check_files_extension(path, expected):
     assert ("Free Up Space" in labels) == (expected == "offline")
     assert extension.get_file_items([item, item]) == []
 
+    # Finish a download before the main loop applies the first pending badge.
+    if expected == "offline":
+        from unittest.mock import patch
+        extension._states.clear()
+        item.emblem = None
+        with patch("os.getxattr", side_effect=[b'{"availability":"pending"}',
+                                             b'{"availability":"offline"}']) as read:
+            extension.update_file_info_full(None, None, None, item)
+            extension._refresh(None, None, None, None, None, GLib.Variant("(b)", (True,)))
+            wait(lambda: item.emblem)
+            assert item.emblem == "emblem-halyard-offline"
+            assert [call.args[1] for call in read.call_args_list] == [
+                "user.halyard.badge", "user.halyard.status"]
+
 
 extension = None
 Adw.init()

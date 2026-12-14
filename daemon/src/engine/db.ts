@@ -24,6 +24,11 @@ const HISTORY_MAX_ROWS = 20_000;
  */
 export class SyncDatabase {
     private readonly db: DatabaseSync;
+    // Pair configuration and offline rules share one writer. Cursor updates,
+    // transfer progress and base entries do not change the compiled rules.
+    private ruleRevision = 0;
+    get availabilityRevision() { return this.ruleRevision; }
+
     private readonly statements = new Map<string, StatementSync>();
 
     constructor(file = path.join(dataDir, 'sync.sqlite')) {
@@ -183,6 +188,7 @@ export class SyncDatabase {
     }
 
     setAvailability(pairId: string, uid: string, rule: Availability): void {
+        this.ruleRevision++;
         if (rule === 'automatic') {
             this.prepare('DELETE FROM availability WHERE pair_id = ? AND uid = ?').run(pairId, uid);
         } else {
@@ -192,6 +198,7 @@ export class SyncDatabase {
     }
 
     clearAvailability(pairId: string): void {
+        this.ruleRevision++;
         this.prepare('DELETE FROM availability WHERE pair_id = ?').run(pairId);
     }
 
@@ -216,10 +223,12 @@ export class SyncDatabase {
     }
 
     markPairRemoved(id: string, removed: boolean): void {
+        this.ruleRevision++;
         this.prepare('UPDATE pairs SET removed = ?, enabled = ? WHERE id = ?').run(removed ? 1 : 0, removed ? 0 : 1, id);
     }
 
     insertPair(pair: Pair): void {
+        this.ruleRevision++;
         this.prepare(
                 `INSERT INTO pairs (id, local_path, remote_uid, remote_path, enabled, excludes, tree_event_scope_id, event_cursor, created_at, last_sync_at, removed)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -275,11 +284,14 @@ export class SyncDatabase {
         if (assignments.length === 0) {
             return;
         }
+        if ('remoteUid' in patch || 'excludes' in patch || 'enabled' in patch ||
+            'localPath' in patch || 'seeded' in patch) this.ruleRevision++;
         values.push(id);
         this.prepare(`UPDATE pairs SET ${assignments.join(', ')} WHERE id = ?`).run(...values);
     }
 
     deletePair(id: string): void {
+        this.ruleRevision++;
         // Explicit child deletes: SQLite only cascades when foreign_keys is on
         // for this connection, and we would rather not depend on that here.
         this.prepare('DELETE FROM base_entries WHERE pair_id = ?').run(id);

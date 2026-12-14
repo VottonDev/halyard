@@ -77,9 +77,18 @@ class Mount {
             uid => this.view().resolve(uid).offline, this.abort.signal);
     }
 
+    private availabilityView?: AvailabilityView;
+    private ruleRevision = -1;
+
     private view() {
         if (!this.bindings) throw new Error('Offline storage is unavailable.');
-        return new AvailabilityView(this.bindings.db, this.root, this.items);
+        const { db } = this.bindings;
+        if (!this.availabilityView || this.ruleRevision !== db.availabilityRevision) {
+            this.availabilityView = new AvailabilityView(db, this.root, this.items);
+            this.ruleRevision = db.availabilityRevision;
+            this.versions.clear();
+        }
+        return this.availabilityView;
     }
 
     private status(uid: string, view = this.view()) {
@@ -142,6 +151,8 @@ class Mount {
     }
 
     async list(parent: string, previous?: string) {
+        // Check for changed settings before accepting a conditional open.
+        if (this.bindings) this.view();
         let version = this.cache.version;
         if (previous && this.versions.get(parent) === previous &&
             this.cache.current(previous, parent, this.items)) {
@@ -181,8 +192,12 @@ class Mount {
         if (this.local?.has(parent) && !this.bindings?.watched) version = undefined;
         if (version) this.versions.set(parent, version);
         else this.versions.delete(parent);
-        if (!view) return { entries, version };
-        return { version, entries: entries.map(item => ({ ...item, ...this.status(item.uid, view) })) };
+        if (!view || !this.bindings) return { entries, version };
+        // Share a single SQLite read snapshot for all offline checks. Never
+        // hold the transaction across filesystem or SDK requests.
+        return this.bindings.db.transaction(() => ({
+            version, entries: entries.map(item => ({ ...item, ...this.status(item.uid, view) })),
+        }));
     }
 
     private async remoteList(parent: string) {

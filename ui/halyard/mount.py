@@ -182,7 +182,7 @@ class Drive(fuse.Operations):
             # Reuse the status supplied with the directory listing. Avoid one
             # daemon call per icon when Files opens a large directory.
             item = self.nodes[inode]
-            if (item.uid and item.availability and item.availability != "pending"
+            if (item.uid and item.availability
                     and self.expires.get(self.inodes.get(item.parent), 0) > time.monotonic()):
                 return json.dumps({"availability": item.availability, "rule": item.rule,
                                    "linked": item.linked}).encode()
@@ -194,6 +194,10 @@ class Drive(fuse.Operations):
             raise fuse.FUSEError(errno.EBUSY)
         status = await self.service.request("status", uid=item.uid)
         if name == b"user.halyard.status":
+            # A refresh after sync must also replace the pending badge. Keep
+            # the original listing expiry and the observed file revision.
+            self.nodes[inode] = replace(item, availability=status["availability"],
+                                        rule=status["rule"], linked=status["linked"])
             return json.dumps(status).encode()
         return status["rule" if name == b"user.halyard.rule" else "availability"].encode()
 

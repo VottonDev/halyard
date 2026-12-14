@@ -31,9 +31,10 @@ def drive_path(item):
         return path
 
 
-def read_status(path):
+def read_status(path, refresh=False):
     try:
-        return json.loads(os.getxattr(path, "user.halyard.badge", follow_symlinks=False))
+        attribute = "user.halyard.status" if refresh else "user.halyard.badge"
+        return json.loads(os.getxattr(path, attribute, follow_symlinks=False))
     except (OSError, ValueError):
         return None
 
@@ -91,6 +92,7 @@ class HalyardAvailability(GObject.GObject, Nautilus.InfoProvider, Nautilus.MenuP
         self._workers = ThreadPoolExecutor(max_workers=2)
         self._states = OrderedDict()
         self._tasks = {}
+        self._pending_revision = self._settings_revision = 0
         app = "io.github.votton.Halyard"
         Gio.bus_get_sync(Gio.BusType.SESSION, None).signal_subscribe(
             app, app, "RefreshBadges", "/io/github/votton/Halyard", None,
@@ -98,11 +100,17 @@ class HalyardAvailability(GObject.GObject, Nautilus.InfoProvider, Nautilus.MenuP
 
     def _refresh(self, _bus, _sender, _object, _interface, _signal, params):
         pending_only, = params.unpack()
+        if pending_only:
+            self._pending_revision += 1
+        else:
+            self._settings_revision += 1
         for path, state in list(self._states.items()):
             if pending_only and isinstance(state, dict) and state["availability"] != "pending":
                 continue
             item = Nautilus.FileInfo.lookup(Gio.File.new_for_path(path))
             if item:
+                # A completed download can be newer than the folder listing.
+                state["refresh"] = True
                 item.invalidate_extension_info()
             else:
                 self._states.pop(path, None)
@@ -111,18 +119,24 @@ class HalyardAvailability(GObject.GObject, Nautilus.InfoProvider, Nautilus.MenuP
         path = drive_path(item)
         if path:
             # Return immediately. FUSE can be busy saving an open document.
-            task = self._workers.submit(read_status, path)
-            old = self._tasks.pop(path, None)
-            if old:
-                old.cancel()
-            self._tasks[path] = task
-            task.add_done_callback(lambda future: GLib.idle_add(self._decorate, item, path, future))
+            refresh = self._states.get(path, {}).get("refresh", False)
+            self._queue(item, path, refresh)
         return Nautilus.OperationResult.COMPLETE
+
+    def _queue(self, item, path, refresh):
+        pending, settings = self._pending_revision, self._settings_revision
+        task = self._workers.submit(read_status, path, refresh)
+        old = self._tasks.pop(path, None)
+        if old:
+            old.cancel()
+        self._tasks[path] = task
+        task.add_done_callback(lambda future: GLib.idle_add(
+            self._decorate, item, path, future, pending, settings))
 
     def cancel_update(self, provider, handle):
         pass
 
-    def _decorate(self, item, path, future):
+    def _decorate(self, item, path, future, pending, settings):
         if self._tasks.get(path) is not future:
             return
         del self._tasks[path]
@@ -131,6 +145,11 @@ class HalyardAvailability(GObject.GObject, Nautilus.InfoProvider, Nautilus.MenuP
             return
         state = future.result()
         availability = state.get("availability") if isinstance(state, dict) else None
+        # A refresh signal can arrive before the first badge reaches _states.
+        if settings != self._settings_revision or (
+                availability == "pending" and pending != self._pending_revision):
+            self._queue(item, path, True)
+            return
         if isinstance(availability, str) and availability in BADGES:
             self._states[path] = state
             if len(self._states) > 8192:

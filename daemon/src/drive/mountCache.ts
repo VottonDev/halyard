@@ -15,6 +15,20 @@ export class MountCache<T extends { uid: string; parent?: string }> {
     private readonly key: string;
     private updating?: Promise<void>;
     private readonly invalid = new Set<string>();
+    private readonly deleted = new Set<string>();
+    private readonly checked = new Map<string, string>();
+
+    // Rebuild once per event batch. The history is bounded, and a restore
+    // supersedes an earlier deletion of the same node.
+    private apply(state: State) {
+        this.state = state;
+        this.checked.clear();
+        this.deleted.clear();
+        for (const change of state.changes) {
+            if (change.removed) this.deleted.add(change.uid);
+            else this.deleted.delete(change.uid);
+        }
+    }
 
     constructor(private session: DriveSession, root: string, scope: string, private signal: AbortSignal) {
         this.key = 'events:' + root;
@@ -28,9 +42,12 @@ export class MountCache<T extends { uid: string; parent?: string }> {
     current(version: string, parent: string, items: Map<string, T>) {
         const { epoch, seq, changes } = this.state;
         if (this.invalid.has(parent) || !this.state.cursor || !version.startsWith(epoch + ':')) return false;
+        if (this.checked.get(parent) === version) return true;
         const last = Number(version.slice(epoch.length + 1));
-        return last >= seq - changes.length && last <= seq && !changes.some(change =>
+        const current = last >= seq - changes.length && last <= seq && !changes.some(change =>
             change.seq > last && (change.parent === parent || items.get(change.uid)?.parent === parent));
+        if (current) this.checked.set(parent, version);
+        return current;
     }
 
     assertAvailable() {
@@ -38,12 +55,12 @@ export class MountCache<T extends { uid: string; parent?: string }> {
     }
 
     removed(uid: string) {
-        return this.state.changes.findLast(c => c.uid === uid)?.removed;
+        return this.deleted.has(uid);
     }
 
     async init() {
         const saved = await this.session.mountMetadata?.<State>(this.key);
-        if ((saved?.cursor || saved?.revoked) && (!this.scope || this.scope === saved.scope)) this.state = saved;
+        if ((saved?.cursor || saved?.revoked) && (!this.scope || this.scope === saved.scope)) this.apply(saved);
         // Capture the initial cursor before listing. Later mounts can use the
         // saved cursor immediately while the scheduler catches up.
         if (!this.state.cursor && this.scope) await this.update();
@@ -87,7 +104,7 @@ export class MountCache<T extends { uid: string; parent?: string }> {
             state.changes = state.changes.slice(-HISTORY);
             // Never persist a newer cursor without the matching invalidations.
             await this.session.mountMetadata?.(this.key, state);
-            this.state = state;
+            this.apply(state);
         } catch (error) {
             if (error instanceof Error && (error.name === 'UnsubscribeFromEventsSourceError' ||
                 error.constructor.name === 'UnsubscribeFromEventsSourceError')) await this.revoke();
@@ -102,6 +119,7 @@ export class MountCache<T extends { uid: string; parent?: string }> {
 
     async invalidate(parent: string) {
         if (!parent || parent.startsWith('local:')) return;
+        this.checked.delete(parent);
         this.invalid.add(parent);
         const saved = await this.read(parent).catch(() => undefined);
         if (saved && !Array.isArray(saved)) {
