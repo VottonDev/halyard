@@ -12,7 +12,7 @@ export const VERSION: string = packageInfo.version;
  * `external-drive-{name}@{semver}-{channel}`. Spoofing this to look like a
  * first-party client is forbidden and gets applications blocked.
  */
-export const APP_VERSION_HEADER = `external-drive-halyard@${VERSION}-alpha`;
+export const APP_VERSION_HEADER = `external-drive-halyard@${VERSION}-beta`;
 
 /** Third-party clients use the `external-drive` auth client id for web sign-in forks. */
 export const AUTH_CLIENT_ID = 'external-drive';

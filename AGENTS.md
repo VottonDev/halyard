@@ -6,7 +6,7 @@ several constraints here.
 
 ## Layout
 
-Two processes, one contract.
+The daemon, GTK interface and optional FUSE helper share one D-Bus contract.
 
 ```
 daemon/   Node sync engine. Owns the Proton SDK, auth, and all Drive access.
@@ -19,6 +19,9 @@ debian/            Debian/Ubuntu debhelper packaging metadata.
 The engine runs on Node because the Drive SDK uses TypeScript. Its crypto
 package ships raw ESM `.ts` files. The GNOME interface uses GTK.
 Keep the daemon and UI as separate processes.
+The GTK interface starts `ui/halyard/mount.py` in the desktop mount namespace.
+Keep all Proton SDK calls in the daemon. Do not weaken the systemd sandbox
+to expose the mount.
 
 ## Commands
 
@@ -72,7 +75,7 @@ Each of these cost real debugging time. Do not "simplify" them away.
 
   Node cannot resolve the `.js` specifiers used in `src/` to the TypeScript sources.
   The Node test command loads `test/support/register.mjs` to rewrite these
-  specifiers to `.ts` and erase types with esbuild.
+  specifiers to `.ts` and strip types with esbuild.
   Distribution builds of Node can omit native type stripping.
 
   Crypto-cache, shared-sync and download-concurrency tests require both
@@ -96,7 +99,7 @@ Proton permits personal, non-commercial use of the SDK under conditions.
 Halyard complies with these conditions. Preserve compliance in every change
 to avoid account rate limits or blocking.
 
-- **`x-pm-appversion` must stay honest** — `external-drive-halyard@<v>-alpha`,
+- **`x-pm-appversion` must stay honest** — `external-drive-halyard@<v>-beta`,
   set in `daemon/src/config.ts`. Making it look first-party is explicitly
   forbidden.
 - **Event-based sync only.** The remote tree is enumerated once per pair and
@@ -155,7 +158,7 @@ this function. It is the only part that can be tested exhaustively.
 - **The activity log is disposable.** `sync_events` records completed and failed
   executor actions for the UI's Activity screen. Entries expire after 90 days
   or 20 000 rows. Never use this log to make a sync decision.
-  Losing it must only remove explanations, not affect user data.
+  If the log disappears, user data must stay intact.
 
   Write the log once per cycle in one transaction.
   A separate commit for each file cost more than the sync itself.
@@ -179,7 +182,7 @@ Distribution packages use apt/pacman to install read-only program files under
 `/usr/lib/halyard` and a user unit under `/usr/lib/systemd/user`. Only the package
 manager needs administrator access. The daemon still runs as the logged-in
 user. Package hooks must never start a system daemon, enable sync globally, or
-alter user credentials, paired folders or sync state. The manual installer
+change user credentials, paired folders or sync state. The manual installer
 continues to use `~/.local` and `~/.config` without elevation.
 
 If a change here appears to need `sudo`, revise the change.

@@ -7,7 +7,7 @@ import { serverTime, wasServerTimeEverUpdated } from '@protontech/crypto';
 import { ApiClient } from 'proton-drive-sdk-account';
 
 import { Credentials } from '../src/auth/credentials.js';
-import { APP_VERSION_HEADER } from '../src/config.js';
+import { APP_VERSION_HEADER, VERSION } from '../src/config.js';
 import { createServerTimeAfterResponseHook } from '../src/drive/serverTimeHook.js';
 
 async function createClient() {
@@ -69,7 +69,7 @@ for (const name of ['custom precedence', 'standard fallback', 'invalid custom fa
             const response = await client[method]('https://offline.invalid/test', {
                 fetch: async (input, init) => {
                     const request = new Request(input, init);
-                    assert.equal(request.headers.get('x-pm-appversion'), APP_VERSION_HEADER);
+                    assert.equal(request.headers.get('x-pm-appversion'), `external-drive-halyard@${VERSION}-beta`);
                     assert.equal(request.headers.get('Authorization'),
                         method === 'authenticatedRequest' ? 'Bearer offline-access' : null);
                     return Response.json({ Code: 1000 }, { headers });
@@ -100,7 +100,7 @@ test('server time updates preserve the real 401 refresh and authenticated retry'
     t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
         const request = new Request(input, init);
         requests.push(request);
-        assert.equal(request.headers.get('x-pm-appversion'), APP_VERSION_HEADER);
+        assert.equal(request.headers.get('x-pm-appversion'), `external-drive-halyard@${VERSION}-beta`);
         assert.equal(request.headers.get('x-pm-uid'), 'offline-user');
         if (new URL(request.url).pathname === '/auth/v4/refresh') {
             assert.equal(request.method, 'POST');
