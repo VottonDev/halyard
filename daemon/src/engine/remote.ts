@@ -159,7 +159,7 @@ export class RemoteTree {
 
     /** Relative path of every known folder, so exclusions can be tested during the walk. */
     private buildFolderPaths(): Map<string, string> {
-        const rows = this.db.getRemoteNodes(this.pair.id);
+        const rows = this.db.getRemoteFolders(this.pair.id);
         const byParent = new Map<string, typeof rows>();
         for (const row of rows) {
             const key = row.parent_uid ?? '';
@@ -173,10 +173,8 @@ export class RemoteTree {
             for (const row of byParent.get(parentUid) ?? []) {
                 checkName(row.name);
                 const relative = prefix ? `${prefix}/${row.name}` : row.name;
-                if (row.type === 'folder') {
-                    paths.set(row.uid, relative);
-                    walk(row.uid, relative);
-                }
+                paths.set(row.uid, relative);
+                walk(row.uid, relative);
             }
         };
         walk(this.pair.remoteUid, '');
@@ -321,16 +319,13 @@ export class RemoteTree {
             return { needsReseed: true, changed: false };
         }
 
-        const known = new Set(this.db.getRemoteNodes(this.pair.id).map((row) => row.uid));
-        known.add(this.pair.remoteUid);
-
         let cursor = this.pair.eventCursor;
         let changed = false;
 
         try {
             for await (const event of this.client.iterateEvents(scopeId, cursor, signal)) {
                 signal?.throwIfAborted();
-                const outcome = await this.applyEvent(event, known);
+                const outcome = await this.applyEvent(event);
                 if (outcome === 'reseed') {
                     return { needsReseed: true, changed };
                 }
@@ -356,7 +351,13 @@ export class RemoteTree {
         return { needsReseed: false, changed };
     }
 
-    private async applyEvent(event: DriveEvent, known: Set<string>): Promise<'ignored' | 'changed' | 'reseed'> {
+    // The mirror's primary key reflects earlier events in this batch, including
+    // catch-up listings. Avoid loading the entire tree for every pull.
+    private isKnown(uid: string): boolean {
+        return uid === this.pair.remoteUid || this.db.hasRemoteNode(this.pair.id, uid);
+    }
+
+    private async applyEvent(event: DriveEvent): Promise<'ignored' | 'changed' | 'reseed'> {
         switch (event.type) {
             case DriveEventType.TreeRefresh:
                 logger.info(`Tree refresh for pair ${this.pair.id}; re-enumerating`);
@@ -377,11 +378,10 @@ export class RemoteTree {
                     // replaying this tombstone from an unadvanced cursor.
                     return 'changed';
                 }
-                if (!known.has(event.nodeUid)) {
+                if (!this.isKnown(event.nodeUid)) {
                     return 'ignored';
                 }
                 this.db.deleteRemoteNode(this.pair.id, event.nodeUid);
-                known.delete(event.nodeUid);
                 this.noteNodeRemoved(event.nodeUid);
                 return 'changed';
             }
@@ -392,13 +392,13 @@ export class RemoteTree {
                 // a folder that has just entered our subtree apart from one that
                 // was already inside it. It decides, further down, if we owe the
                 // folder a catch-up enumeration.
-                const wasKnown = known.has(event.nodeUid);
+                const wasKnown = this.isKnown(event.nodeUid);
 
                 // Events cover the whole volume, not just our folder. A node is
                 // ours if we already track it, or if its parent is something we
                 // track. This also catches nodes moved *into* the pair.
                 const relevant =
-                    wasKnown || (!!event.parentNodeUid && known.has(event.parentNodeUid));
+                    wasKnown || (!!event.parentNodeUid && this.isKnown(event.parentNodeUid));
                 if (!relevant) {
                     return 'ignored';
                 }
@@ -410,7 +410,6 @@ export class RemoteTree {
                     // Trashing is not deletion: it arrives as an update, and the
                     // node keeps existing. For us it means "gone from the tree".
                     this.db.deleteRemoteNode(this.pair.id, event.nodeUid);
-                    known.delete(event.nodeUid);
                     this.noteNodeRemoved(event.nodeUid);
                     return 'changed';
                 }
@@ -436,9 +435,8 @@ export class RemoteTree {
                 }
 
                 // A node moved out of our subtree stops being ours.
-                if (row.parentUid && !known.has(row.parentUid) && row.uid !== this.pair.remoteUid) {
+                if (row.parentUid && !this.isKnown(row.parentUid) && row.uid !== this.pair.remoteUid) {
                     this.db.deleteRemoteNode(this.pair.id, row.uid);
-                    known.delete(row.uid);
                     this.noteNodeRemoved(row.uid);
                     return 'changed';
                 }
@@ -451,14 +449,12 @@ export class RemoteTree {
                     const nodePath = parentPath ? `${parentPath}/${row.name}` : row.name;
                     if (this.isExcluded(nodePath)) {
                         this.db.deleteRemoteNode(this.pair.id, row.uid);
-                        known.delete(row.uid);
                         this.noteNodeRemoved(row.uid);
                         return 'ignored';
                     }
                 }
 
                 this.db.upsertRemoteNode(this.pair.id, row);
-                known.add(row.uid);
                 if (row.type === 'folder') {
                     this.noteFolderStored(row);
                 }
@@ -475,7 +471,7 @@ export class RemoteTree {
                 // every update would be wasteful and, under Proton's rules,
                 // abusive.
                 if (row.type === 'folder' && !wasKnown) {
-                    await this.enumerateInto(row.uid, known);
+                    await this.enumerateInto(row.uid);
                 }
                 return 'changed';
             }
@@ -485,7 +481,7 @@ export class RemoteTree {
         }
     }
 
-    private async enumerateInto(parentUid: string, known: Set<string>): Promise<void> {
+    private async enumerateInto(parentUid: string): Promise<void> {
         const paths = this.folderPaths();
         const queue: Array<{ uid: string; path: string }> = [{ uid: parentUid, path: paths.get(parentUid) ?? '' }];
 
@@ -502,7 +498,6 @@ export class RemoteTree {
                     continue;
                 }
                 rows.push(row);
-                known.add(row.uid);
                 if (row.type === 'folder') {
                     queue.push({ uid: row.uid, path: childPath });
                 }

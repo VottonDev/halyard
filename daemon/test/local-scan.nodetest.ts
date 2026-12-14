@@ -10,6 +10,31 @@ import { fillRequiredHashes, hashFile, scanLocal } from '../src/engine/localScan
 import { reconcile } from '../src/engine/reconcile.js';
 import type { BaseEntry, RemoteItem } from '../src/engine/types.js';
 
+test('batched scans keep metadata aligned and skip ignored, excluded and symlink entries', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'halyard-scan-batch-'));
+    try {
+        for (let i = 0; i < 70; i++) {
+            await fsp.writeFile(path.join(root, `file-${i}`), 'x'.repeat(i));
+        }
+        await fsp.mkdir(path.join(root, 'excluded'));
+        await fsp.writeFile(path.join(root, 'excluded', 'child'), '');
+        await fsp.symlink(root, path.join(root, 'loop'));
+        await fsp.writeFile(path.join(root, 'file-1.halyard-part'), '');
+        const items = await scanLocal(root, relative => relative === 'excluded');
+        assert.equal(items.size, 70);
+        for (let i = 0; i < 70; i++) {
+            const name = `file-${i}`;
+            const stats = await fsp.stat(path.join(root, name));
+            assert.deepEqual(items.get(name), {
+                path: name, type: 'file', size: i, mtime: Math.floor(stats.mtimeMs),
+                inode: stats.ino, device: stats.dev,
+            });
+        }
+    } finally {
+        await fsp.rm(root, { recursive: true, force: true });
+    }
+});
+
 test('local enumeration stops when a pair is cancelled while descending', async () => {
     const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'halyard-scan-cancel-'));
     try {
