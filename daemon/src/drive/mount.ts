@@ -9,6 +9,7 @@ import { finished } from 'node:stream/promises';
 import { dataDir } from '../config.js';
 import { mediaTypeFor } from '../engine/execute.js';
 import { AvailabilityView, type OfflineBindings } from './availability.js';
+import { sharing } from './sharing.js';
 import { MountCache } from './mountCache.js';
 import { LocalView } from './localView.js';
 import { MANAGED_ID, type Availability } from '../engine/types.js';
@@ -59,12 +60,14 @@ function describe(node: NodeEntity) {
 }
 
 type Item = NonNullable<ReturnType<typeof describe>>;
-type Request = { op: string; token: string; parent: string; name: string; uid: string;
+type Request = { op: string; change?: unknown; relative?: string; token: string; parent: string; name: string; uid: string;
     revision: string; stage: string; truncate: boolean; target?: string; targetRevision?: string;
     version?: string; rule?: Availability; confirmed?: boolean; sourceParent?: string; sourceName?: string };
 
 class Mount {
     readonly token = randomUUID();
+    readonly sharingToken = randomUUID();
+    private readonly sharingBusy = new Set<string>();
     readonly abort = new AbortController();
     readonly items = new Map<string, Item>();
     readonly stages = new Map<string, string>();
@@ -121,6 +124,53 @@ class Mount {
         validate();
         await this.bindings.set(this.root, pairId, req.uid, req.rule!, validate);
         return this.status(req.uid);
+    }
+
+    private async share(req: Request) {
+        if (!req.uid || req.uid === this.root || req.uid.startsWith('local:')) {
+            throw new Error('Choose a synced file or folder inside Halyard Drive.');
+        }
+        const client = this.session.getClient();
+        const item = this.items.get(req.uid);
+        const validate = () => {
+            this.abort.signal.throwIfAborted();
+            if (client !== this.session.getClient()) throw new Error(changed);
+            this.cache.assertAvailable();
+            this.checkPath(req.uid);
+            const current = this.items.get(req.uid);
+            if (!current || current.name !== req.name || current.parent !== req.parent ||
+                current.revision !== req.revision) throw new Error(changed);
+        };
+        validate();
+        if (this.sharingBusy.has(req.uid)) throw new Error('Wait for the previous sharing request to finish.');
+        this.sharingBusy.add(req.uid);
+        try {
+            const revision = this.local ? await this.local.sharingRevision(req) : req.revision;
+            validate();
+            const chain: Item[] = [];
+            for (let entry = item; entry; entry = this.items.get(entry.parent ?? '')) {
+                chain.unshift(entry);
+                if (entry.parent === this.root) break;
+            }
+            if (chain[0]?.parent !== this.root || chain.map(entry => entry.name).join('/') !== req.relative) {
+                throw new Error(changed);
+            }
+            await this.session.refreshNodes(chain.map(entry => entry.uid));
+            validate();
+            const hierarchy = await client.getNodeHierarchy(req.uid);
+            validate();
+            // Only a matching path rooted in this account's My Files is eligible.
+            // An inherited editing role on someone else's share is insufficient.
+            if (hierarchy.length !== chain.length + 1 || hierarchy[0].uid !== this.root ||
+                hierarchy.some(node => node.trashTime) || chain.some((entry, i) => {
+                    const node = describe(hierarchy[i + 1]);
+                    return !node || node.uid !== entry.uid || node.parent !== entry.parent ||
+                        node.name !== entry.name || node.folder !== entry.folder;
+                }) || (hierarchy.at(-1)?.activeRevision?.uid ?? '') !== revision) throw new Error(changed);
+            return await sharing(client, req.uid, req.change, validate);
+        } finally {
+            this.sharingBusy.delete(req.uid);
+        }
     }
 
     async current(uid: string, revision?: string): Promise<Item> {
@@ -406,6 +456,7 @@ class Mount {
     private async execute(req: Request) {
         if (['mkdir', 'save', 'rename'].includes(req.op) && !validName(req.name)) throw new Error('Invalid filename.');
         switch (req.op) {
+            case 'sharing': return this.share(req);
             case 'status': return this.status(req.uid);
             case 'availability': return this.availability(req);
             case 'list': return this.list(req.parent, req.version);
@@ -513,16 +564,18 @@ export class DriveMount {
                 this.watch?.(mount.cache.scope, true);
                 if (resume) void this.events(mount.cache.scope);
             }
-            return { token: mount.token, root, path: mountPath };
+            return { token: mount.token, sharingToken: mount.sharingToken, root, path: mountPath };
         }
         const mount = this.active;
-        if (!mount || req.token !== mount.token) throw new Error('Mount expired. Mount Halyard Drive again.');
+        if (!mount || req.token !== (req.op === 'sharing' ? mount.sharingToken : mount.token)) {
+            throw new Error('Mount expired. Mount Halyard Drive again.');
+        }
         if (req.op === 'stop') {
             await this.stop();
             return {};
         }
         this.session.getClient();
-        if (['stage', 'save', 'trash', 'rename'].includes(req.op) &&
+        if (['sharing', 'stage', 'save', 'trash', 'rename'].includes(req.op) &&
             (typeof req.uid !== 'string' || typeof req.revision !== 'string' ||
                 (req.target && typeof req.targetRevision !== 'string'))) throw new Error('Invalid mount request.');
         const operation = mount.run(req);

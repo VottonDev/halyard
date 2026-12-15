@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import os
 
-from gi.repository import Adw, Gio, GLib, Gtk
+from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango
 
 from .models import (
     ACTION_CREATED_LOCAL_FOLDER,
@@ -285,7 +285,6 @@ class HistoryPage(Adw.NavigationPage):
         super().__init__(title="Activity", tag="activity")
         self._client = client
         self._window = window
-        self._embedded = embedded
         self._pairs: list[Pair] = []
         self._entries: list[HistoryEntry] = []
         self._groups: list[Adw.PreferencesGroup] = []
@@ -301,37 +300,81 @@ class HistoryPage(Adw.NavigationPage):
         self._suspend_reload = False
 
         toolbar = Adw.ToolbarView()
-        toolbar.add_top_bar(self._build_header())
-        toolbar.add_top_bar(self._build_search_bar())
-        toolbar.add_top_bar(self._build_filter_bar())
-        toolbar.set_content(self._build_content())
+        if not embedded:
+            toolbar.add_top_bar(Adw.HeaderBar())
+
+        column = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            margin_start=12, margin_end=12,
+        )
+        column.append(self._build_controls())
+        column.append(self._build_search_bar())
+        column.append(self._build_content())
+        clamp = Adw.Clamp(maximum_size=600, child=column)
+        adaptive = Adw.BreakpointBin(child=clamp)
+        adaptive.set_size_request(300, 200)
+        narrow = Adw.Breakpoint.new(
+            Adw.BreakpointCondition.parse("max-width: 500sp")
+        )
+        narrow.add_setter(self._controls, "orientation", Gtk.Orientation.VERTICAL)
+        adaptive.add_breakpoint(narrow)
+        toolbar.set_content(adaptive)
         self.set_child(toolbar)
 
     # -- construction ----------------------------------------------------
 
-    def _build_header(self) -> Adw.HeaderBar:
-        header = Adw.HeaderBar(show_start_title_buttons=not self._embedded, show_end_title_buttons=not self._embedded, show_back_button=not self._embedded)
+    def _build_controls(self) -> Gtk.Widget:
+        self._controls = Gtk.Box(
+            spacing=8, margin_top=12, margin_bottom=6,
+        )
+        filters = Gtk.Box(spacing=8, hexpand=True)
+
+        self._kind_dropdown = Gtk.DropDown.new_from_strings(
+            [label for label, _actions, _outcome in FILTERS]
+        )
+        self._kind_dropdown.set_tooltip_text("Show only certain changes")
+        self._kind_dropdown.connect("notify::selected", self._on_filter_changed)
+        filters.append(self._kind_dropdown)
+
+        self._pair_dropdown = Gtk.DropDown.new_from_strings(["All folders"])
+        # Shorten the selected label while keeping full names in the menu.
+        self._pair_dropdown.set_list_factory(self._pair_dropdown.get_factory())
+        factory = Gtk.SignalListItemFactory()
+        factory.connect("setup", lambda _factory, item: item.set_child(Gtk.Label(
+            xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=20,
+        )))
+        factory.connect("bind", lambda _factory, item: item.get_child().set_label(
+            item.get_item().get_string()
+        ))
+        self._pair_dropdown.set_factory(factory)
+        self._pair_dropdown.set_tooltip_text("Show only one folder")
+        self._pair_dropdown.connect("notify::selected", self._on_filter_changed)
+        filters.append(self._pair_dropdown)
+        self._controls.append(filters)
+
+        actions_box = Gtk.Box(spacing=6, halign=Gtk.Align.END)
 
         self._search_button = Gtk.ToggleButton(
             icon_name="system-search-symbolic",
             tooltip_text="Search by file name",
         )
         self._search_button.connect("toggled", self._on_search_toggled)
-        header.pack_start(self._search_button)
+        actions_box.append(self._search_button)
 
         refresh = Gtk.Button(
             icon_name="view-refresh-symbolic", tooltip_text="Refresh"
         )
         refresh.connect("clicked", lambda *_: self.reload())
-        header.pack_end(refresh)
+        actions_box.append(refresh)
 
         menu = Gio.Menu()
         menu.append("Clear activity", "activity.clear")
-        header.pack_end(Gtk.MenuButton(
+        actions_box.append(Gtk.MenuButton(
             icon_name="view-more-symbolic",
             menu_model=menu,
             tooltip_text="Activity options",
         ))
+        self._controls.append(actions_box)
 
         actions = Gio.SimpleActionGroup()
         clear = Gio.SimpleAction.new("clear", None)
@@ -339,7 +382,7 @@ class HistoryPage(Adw.NavigationPage):
         actions.add_action(clear)
         self.insert_action_group("activity", actions)
 
-        return header
+        return self._controls
 
     def _build_search_bar(self) -> Gtk.SearchBar:
         self._search_entry = Gtk.SearchEntry(
@@ -347,33 +390,14 @@ class HistoryPage(Adw.NavigationPage):
         )
         self._search_entry.connect("search-changed", self._on_search_changed)
 
-        clamp = Adw.Clamp(maximum_size=600, child=self._search_entry)
-        self._search_bar = Gtk.SearchBar(child=clamp)
+        self._search_bar = Gtk.SearchBar(child=self._search_entry)
         self._search_bar.connect_entry(self._search_entry)
         self._search_bar.set_key_capture_widget(self)
-        return self._search_bar
-
-    def _build_filter_bar(self) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        box.set_margin_top(6)
-        box.set_margin_bottom(6)
-        box.set_margin_start(12)
-        box.set_margin_end(12)
-
-        self._kind_dropdown = Gtk.DropDown.new_from_strings(
-            [label for label, _actions, _outcome in FILTERS]
+        self._search_bar.bind_property(
+            "search-mode-enabled", self._search_button, "active",
+            GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE,
         )
-        self._kind_dropdown.set_tooltip_text("Show only certain changes")
-        self._kind_dropdown.connect("notify::selected", self._on_filter_changed)
-        box.append(self._kind_dropdown)
-
-        self._pair_dropdown = Gtk.DropDown.new_from_strings(["All folders"])
-        self._pair_dropdown.set_tooltip_text("Show only one folder")
-        self._pair_dropdown.connect("notify::selected", self._on_filter_changed)
-        box.append(self._pair_dropdown)
-
-        clamp = Adw.Clamp(maximum_size=900, child=box)
-        return clamp
+        return self._search_bar
 
     def _build_content(self) -> Gtk.Widget:
         self._stack = Gtk.Stack(vexpand=True)
@@ -407,7 +431,10 @@ class HistoryPage(Adw.NavigationPage):
         scrolled = Gtk.ScrolledWindow(
             hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True
         )
-        self._page = Adw.PreferencesPage()
+        self._page = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL, spacing=24,
+            margin_top=18, margin_bottom=24,
+        )
 
         self._more_group = Adw.PreferencesGroup()
         self._more_button = Gtk.Button(
@@ -575,12 +602,12 @@ class HistoryPage(Adw.NavigationPage):
                 current_heading = heading
                 group = Adw.PreferencesGroup(title=heading)
                 self._groups.append(group)
-                self._page.add(group)
+                self._page.append(group)
             if group is not None:
                 group.add(HistoryRow(entry, pairs_by_id.get(entry.pair_id)))
 
         if not self._exhausted:
-            self._page.add(self._more_group)
+            self._page.append(self._more_group)
             self._more_shown = True
 
         self._stack.set_visible_child_name("list")

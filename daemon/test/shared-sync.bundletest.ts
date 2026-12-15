@@ -1255,3 +1255,48 @@ test('cached availability observes new rules, exclusions and pair removal on con
         db.close();
     }
 });
+
+test('sharing validates the mounted path, account root, revision and mount lifetime without downloading', async () => {
+    const { DriveMount } = await import('../src/drive/mount.js');
+    const drive = new OfflineDrive();
+    const client = drive.asClient();
+    const root = await drive.getMyFilesRootFolder();
+    drive.nodes.set(root.uid, root);
+    drive.putFile('doc', 'notes', 'original', 1000, 'v1', root.uid);
+    let active = client;
+    const mount = new DriveMount({
+        getClient: () => active,
+        refreshNodes: async (uids: string[]) => uids.forEach(uid => drive.cache.delete(uid)),
+    } as unknown as DriveSession);
+    const request = { token: '', uid: '', revision: '', stage: '', truncate: false, name: '', parent: root.uid };
+    const call = async (op: string, args = {}) =>
+        JSON.parse(JSON.stringify(await mount.request({ ...request, op, ...args }, () => [])));
+    const { token, sharingToken } = await call('start');
+    const { entries } = await call('list', { token });
+    const target = { ...entries[0], token: sharingToken, relative: 'notes', change: { action: 'read' } };
+    client.getSharingInfo = async () => undefined;
+    assert.deepEqual(await call('sharing', target), { link: null, people: [] });
+    await assert.rejects(call('trash', target), /expired/);
+    await assert.rejects(call('sharing', { ...target, relative: 'other/notes' }), /changed/);
+    await assert.rejects(call('sharing', { ...target, uid: 'local:abc' }), /synced/);
+    await assert.rejects(call('sharing', { ...target, uid: root.uid }), /synced/);
+    // An account switch while reading grants must prevent the subsequent write.
+    let writes = 0;
+    client.getSharingInfo = async () => {
+        active = new OfflineDrive().asClient();
+        return undefined;
+    };
+    client.shareNode = async () => { writes++; throw new Error('unexpected write'); };
+    const enable = { ...target, change: { action: 'enable' } };
+    await assert.rejects(call('sharing', enable), /changed/);
+    assert.equal(writes, 0);
+    active = client;
+    client.getSharingInfo = async () => undefined;
+    drive.putFile('doc', 'notes', 'edited', 2000, 'v2', root.uid);
+    await assert.rejects(call('sharing', target), /changed/);
+    await call('stop', { token });
+    await call('start');
+    await assert.rejects(call('sharing', target), /expired/);
+    await mount.stop();
+    assert.deepEqual(drive.downloads, []);
+});

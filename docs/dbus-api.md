@@ -38,7 +38,7 @@ human-readable message. The UI shows that message verbatim.
 ### Writable My Files mount
 
 `MountOperation(s request) → s` exchanges JSON with the desktop FUSE helper.
-The daemon owns the SDK and issues one mount token per session.
+The daemon owns the SDK and issues separate file and sharing tokens per mount.
 Send `op` with each request. After `start`, include the returned `token`.
 The token expires when the user signs out, the service stops or a new
 mount session starts.
@@ -50,8 +50,9 @@ for mutations so the daemon can reject stale requests.
 
 | op | Additional fields | Result |
 |---|---|---|
-| `start` | none | `{token, root, path}` with the My Files UID and local mount path |
+| `start` | none | `{token, sharingToken, root, path}` with the My Files UID and local mount path |
 | `list` | `parent`, optional `version` | `{entries: MountItem[], version?: string}` or `{unchanged: true, version: string}` |
+| `sharing` | `uid, parent, name, revision, relative, change` with the sharing token | `Sharing` |
 | `status` | `uid` | Availability for a listed item or the root |
 | `availability` | `uid, parent, name, revision, rule, confirmed` | Updated availability. Use empty parent, name and revision for the root |
 | `stage` | `uid, revision, parent, name, truncate` (boolean flag) | `{stage, file}` with an owner-only working path. Empty UID and revision create a new working file |
@@ -97,6 +98,35 @@ The helper and daemon share a private working file for each open file.
 They exchange its path and stage ID over D-Bus. File contents stay off the bus.
 The helper runs in the desktop mount namespace. GNOME Files can access the
 mount while the daemon runs in its systemd sandbox.
+
+### Sharing mounted items
+
+GNOME Files activates the GTK `share` action with one absolute path in Halyard Drive.
+The desktop reads `user.halyard.share` with an O_PATH handle. It returns JSON
+`{uid, parent, name, revision, token}` where `token` is the mount's `sharingToken`.
+Only `MountOperation` with `op: "sharing"` accepts this token. Add the mount-relative
+path as `relative` and one `change` object. The daemon checks the selected revision
+and hierarchy under My Files. The root, local-only items, stale entries and items
+in Trash are unavailable. Disconnecting the mount invalidates the token.
+
+```typescript
+type Change =
+  | { action: 'read' | 'enable' | 'disable' }
+  | { action: 'password' | 'expiry', value: string | null }
+  | { action: 'invite' | 'role', email: string, role: 'viewer' | 'editor' }
+  | { action: 'remove', email: string };
+type Sharing = {
+  link: null | { url: string, role: string, password: string | null, expires: string | null },
+  people: { email: string, role: string, status: 'member' | 'invited' | 'external' }[]
+};
+```
+
+Every operation returns the direct access list and current link. New links are
+view-only. Use a future UTC timestamp (`YYYY-MM-DDTHH:mm:ssZ`) for expiry.
+A null value removes only the selected setting. Disabling a link preserves
+direct access and invitations. Removing a person preserves the link.
+The URL fragment and password are secrets. Never log or persist the payloads
+or include them in a filesystem attribute.
 
 ### Trash recovery
 
@@ -213,10 +243,15 @@ user preference. This feature uses the pinned SDK without an upgrade.
 
 | Method | Signature | Returns |
 |---|---|---|
+| `GetStorage` | `() → s` | `{used: number, total: number, split: boolean}` |
 | `GetAccount` | `() → s` | `Account` |
 | `BeginLogin` | `() → s` | `{ "signInUrl": string }` |
 | `CancelLogin` | `() → ()` | |
 | `Logout` | `() → ()` | |
+
+GetStorage returns bytes used and the limit across the account on shared plans.
+When `split` is true, both values refer to the Drive allowance. This request is
+independent of sign-in and sync status. Refresh on sign-in and user request.
 
 `BeginLogin` starts Proton's browser sign-in process (a sign-in fork) and returns a URL.
 The UI must open that URL in the user's browser. The daemon then polls for

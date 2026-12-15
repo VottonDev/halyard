@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 from gi.repository import Adw, GLib, Gio, Gtk, Pango
 
@@ -37,6 +38,9 @@ class HalyardWindow(Adw.ApplicationWindow):
         self._trash_page: TrashPage | None = None
         self._preview_page = None
         self._last_account_state = None
+        self._storage_request = 0
+        self._share_request = None
+        self._sharing = None
         self._last_conflict_count = -1
         self._closing = False
         self._tray_available = False
@@ -71,6 +75,8 @@ class HalyardWindow(Adw.ApplicationWindow):
             self._refresh_everything()
 
     def _on_destroy(self, *_):
+        self._storage_request += 1
+        self._close_sharing()
         self._mount.stop()
         if self._trash_page: self._trash_page.dispose()
         if self._preview_page: self._preview_page.reset()
@@ -158,6 +164,7 @@ class HalyardWindow(Adw.ApplicationWindow):
         self._stack.add_named(self._login_view, "login")
 
         self._pairs_view = PairsView()
+        self._pairs_view.refresh_quota.connect("clicked", self._refresh_storage)
         self._pairs_view.prepend(self._mount.banner)
         self._pairs_view.connect("add-requested",
                                  lambda *_: self._open_pair_dialog())
@@ -331,10 +338,13 @@ class HalyardWindow(Adw.ApplicationWindow):
             self._sidebar.connect_drive(self)
             self._sidebar.update(self._status, self._summary("pairs", self._status))
             self._drive_menu.append("Open in Files", "win.open-drive")
+            self._drive_menu.append("Share File…", "win.share-file")
+            self._drive_menu.append("Share Folder…", "win.share-folder")
             self._drive_menu.append("Choose Offline Files…", "win.offline-files")
             self._drive_menu.append("Disconnect Halyard Drive", "win.disconnect-drive")
         else:
             self._sidebar.disconnect_drive()
+            self._close_sharing()
 
     def _show_offline_files(self, *_):
         from .availability import OfflineFiles
@@ -345,6 +355,8 @@ class HalyardWindow(Adw.ApplicationWindow):
     def _install_actions(self) -> None:
         for name, handler, accel in (
             ("open-drive", self._mount.open_files, None),
+            ("share-file", lambda *_: self._choose_share(folder=False), None),
+            ("share-folder", lambda *_: self._choose_share(folder=True), None),
             ("offline-files", self._show_offline_files, None),
             ("disconnect-drive", lambda *_: self._mount.disconnect_drive(), None),
             ("sync-all", self._on_sync_all, None),
@@ -356,7 +368,7 @@ class HalyardWindow(Adw.ApplicationWindow):
             ("check-updates", self._updates.check, None),
             ("about", lambda *_: self._show_about(), None),
             ("add-pair", lambda *_: self._open_pair_dialog(), "<Primary>n"),
-            ("refresh", lambda *_: self._refresh_everything(), "F5"),
+            ("refresh", self._manual_refresh, "F5"),
         ):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", handler)
@@ -380,6 +392,23 @@ class HalyardWindow(Adw.ApplicationWindow):
             self._account_logged_in = None
             self._status = Status()
         self._render()
+
+    def _refresh_storage(self, *_):
+        if not self._account_logged_in or not self._client.available:
+            return
+        self._storage_request += 1
+        request = self._storage_request
+        self._pairs_view.show_storage(message="Checking storage…", loading=True)
+
+        def finished(storage=None):
+            if request == self._storage_request:
+                self._pairs_view.show_storage(storage, "Storage usage unavailable")
+
+        self._client.get_storage(finished, lambda _: finished())
+
+    def _manual_refresh(self, *_):
+        self._refresh_everything()
+        self._refresh_storage()
 
     def _refresh_everything(self) -> None:
         if not self._client.available:
@@ -438,6 +467,9 @@ class HalyardWindow(Adw.ApplicationWindow):
         if self._last_account_state != self._account_logged_in:
             self._last_account_state = self._account_logged_in
             if not self._account_logged_in:
+                self._storage_request += 1
+                self._pairs_view.show_storage()
+                self._close_sharing()
                 self._mount.stop()
                 if self._trash_page: self._trash_page.reset()
                 self._photos_view.reset()
@@ -446,6 +478,7 @@ class HalyardWindow(Adw.ApplicationWindow):
             else:
                 if not self._updates.installing:
                     self._mount.signed_in()
+                self._refresh_storage()
                 self._transfers_view.activate()
 
         status = self._status
@@ -782,11 +815,76 @@ class HalyardWindow(Adw.ApplicationWindow):
         """A tray changes what closing the window means, so it is shown."""
         self._tray_available = available
 
+    def _choose_share(self, *, folder):
+        if not self.account_logged_in:
+            self.toast("Sign in to share files and folders.")
+            return
+        if not self._mount.open.get_visible():
+            self.toast("Connect Halyard Drive first.")
+            return
+        self._close_sharing()
+        picker = Gtk.FileDialog(title="Share Folder" if folder else "Share File", modal=True,
+                                accept_label="Select")
+        picker.set_initial_folder(Gio.File.new_for_path(str(self._mount.path)))
+        cancel = self._share_request = Gio.Cancellable()
+
+        def selected(source, result):
+            if cancel.is_cancelled() or self._share_request is not cancel:
+                return
+            self._share_request = None
+            try:
+                item = source.select_folder_finish(result) if folder else source.open_finish(result)
+            except GLib.Error as error:
+                if not error.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                    self.toast(error.message)
+                return
+            path = item.get_path() if item else None
+            if not path or not Path(path).is_relative_to(self._mount.path):
+                self.toast("Choose a file or folder inside Halyard Drive.")
+                return
+            self.show_availability(Path(path), "share")
+
+        choose = picker.select_folder if folder else picker.open
+        choose(self, cancel, selected)
+
+    def _close_sharing(self):
+        if self._share_request:
+            self._share_request.cancel()
+            self._share_request = None
+        if self._sharing:
+            self._sharing.force_close()
+            self._sharing = None
+
+    def _share_item(self, target):
+        from .sharing import SharingDialog
+
+        if not self.account_logged_in or not self._mount.open.get_visible():
+            return
+        self._sharing = SharingDialog(self._client, target)
+
+        def closed(dialog):
+            if self._sharing is dialog:
+                self._sharing = None
+        self._sharing.connect("closed", closed)
+        self._sharing.present(self)
+
     def show_availability(self, path, rule=None):
         from .availability import Availability
 
         if self._mount.open.get_visible():
-            Availability(self._mount).inspect(path, rule)
+            access = Availability(self._mount)
+            if rule == "share":
+                self._close_sharing()
+                request = self._share_request = Gio.Cancellable()
+
+                def ready(target):
+                    if self._share_request is request:
+                        self._share_request = None
+                        self._share_item(target)
+
+                access.share(path, ready)
+            else:
+                access.inspect(path, rule)
         else:
             self.toast("Connect Halyard Drive first.")
 

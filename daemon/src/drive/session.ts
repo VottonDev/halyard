@@ -24,6 +24,7 @@ import { getLogger } from '../log.js';
 import { LocalTelemetry } from '../telemetry.js';
 import { createCaches, type Caches } from './caches.js';
 import { registerFolderRefresh } from './folders.js';
+import { parseStorage } from './storage.js';
 import { HttpClient } from './httpClient.js';
 import { createServerTimeAfterResponseHook } from './serverTimeHook.js';
 
@@ -273,6 +274,18 @@ export class DriveSession {
     async getPhotosUploadClient(): Promise<ProtonDrivePhotosClient> {
         this.getClient();
         return this.uploadClient ??= this.createPhotosClient!(true);
+    }
+
+    async getStorage() {
+        this.getClient();
+        const generation = this.generation;
+        const uid = this.credentials.uid;
+        const data = await this.apiClient!.authenticatedRequest
+            .get(`https://${baseUrl}/core/v4/users`, { timeout: 25_000 }).json();
+        if (generation !== this.generation || uid !== this.credentials.uid || !this.isLoggedIn()) {
+            throw new Error('The account changed. Please try again.');
+        }
+        return parseStorage(data);
     }
 
     async getAccount(): Promise<Account> {

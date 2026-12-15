@@ -628,3 +628,46 @@ class MountItem:
     @classmethod
     def from_dict(cls, data):
         return cls(**{key: data[key] for key in cls.__dataclass_fields__ if key in data})
+
+
+@dataclass(frozen=True)
+class Storage:
+    used: int
+    total: int
+    split: bool
+
+    @classmethod
+    def from_json(cls, data):
+        used, total = data.get("used"), data.get("total")
+        if type(used) is not int or type(total) is not int or used < 0 or total <= 0:
+            raise ValueError("Invalid storage usage")
+        return cls(used, total, bool(data.get("split")))
+
+
+@dataclass(frozen=True)
+class ShareLink:
+    url: str = field(repr=False)
+    role: str
+    password: str | None = field(repr=False)
+    expires: str | None
+
+
+@dataclass(frozen=True)
+class SharePerson:
+    email: str
+    role: str
+    status: str
+
+
+@dataclass(frozen=True)
+class Sharing:
+    link: ShareLink | None
+    people: tuple[SharePerson, ...]
+
+    @classmethod
+    def from_json(cls, data):
+        link = data.get("link")
+        return cls(ShareLink(link["url"], link["role"], link.get("password"),
+                             link.get("expires")) if link else None,
+                   tuple(SharePerson(p["email"], p["role"], p["status"])
+                         for p in data.get("people", ())))

@@ -78,6 +78,17 @@ export class HalyardInterface extends Interface {
 
     // ---- Account
 
+    async GetStorage(): Promise<string> {
+        try {
+            if (this.signingOut) throw new Error();
+            const usage = await this.session.getStorage();
+            if (this.signingOut) throw new Error();
+            return JSON.stringify(usage);
+        } catch {
+            return fail(new Error('Storage usage is unavailable. Try again later.'));
+        }
+    }
+
     async GetAccount(): Promise<string> {
         try {
             return JSON.stringify(await this.session.getAccount());
@@ -121,7 +132,11 @@ export class HalyardInterface extends Interface {
     async MountOperation(request: string): Promise<string> {
         try {
             if (this.signingOut) throw new Error('Sign-out in progress.');
-            return JSON.stringify(await this.manager.mount.request(JSON.parse(request),
+            // SyntaxError messages can contain fragments of a password.
+            let payload;
+            try { payload = JSON.parse(request); }
+            catch { throw new Error('Invalid mount request.'); }
+            return JSON.stringify(await this.manager.mount.request(payload,
                 () => this.manager.getStatus().pairs.map(pair => pair.localPath)));
         } catch (error) {
             return fail(error);
@@ -496,6 +511,7 @@ export class HalyardInterface extends Interface {
 
 HalyardInterface.configureMembers({
     methods: {
+        GetStorage: { inSignature: '', outSignature: 's' },
         GetAccount: { inSignature: '', outSignature: 's' },
         BeginLogin: { inSignature: '', outSignature: 's' },
         CancelLogin: { inSignature: '', outSignature: '' },

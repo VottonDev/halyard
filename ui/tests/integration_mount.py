@@ -21,7 +21,12 @@ os.environ.update(PYTHONPATH=str(UI), HALYARD_BUS_NAME="io.github.votton.Halyard
 
 from halyard.mount_row import MountBanner
 from halyard.availability import Availability, OfflineFiles, _access
-from halyard.dbus_client import BUS_NAME, INTERFACE, OBJECT_PATH
+from halyard.sharing import SharingDialog
+from halyard.main import _FallbackSettings
+from halyard.models import SharePerson, Sharing
+from halyard.window import HalyardWindow
+from halyard.pairs_view import PairsView
+from halyard.dbus_client import DaemonClient, BUS_NAME, INTERFACE, OBJECT_PATH
 from gi.repository import Adw, Gio, GLib, Gtk
 
 
@@ -105,6 +110,7 @@ def check_files_extension(path, expected):
     wait(lambda: item.emblem)
     assert item.emblem == "emblem-halyard-" + expected
     labels = [action.props.label for action in extension.get_file_items([item])]
+    assert "Share with Halyard…" in labels
     assert "Offline Settings…" in labels
     assert ("Free Up Space" in labels) == (expected == "offline")
     assert extension.get_file_items([item, item]) == []
@@ -122,6 +128,123 @@ def check_files_extension(path, expected):
             assert item.emblem == "emblem-halyard-offline"
             assert [call.args[1] for call in read.call_args_list] == [
                 "user.halyard.badge", "user.halyard.status"]
+
+
+def check_share_pickers(folder, file):
+    app = Adw.Application(application_id="io.github.votton.Halyard.ShareTest",
+                          flags=Gio.ApplicationFlags.NON_UNIQUE)
+    app.register(None)
+    client = DaemonClient()
+    client.start()
+    wait(lambda: client.available)
+    # Use the existing mock FUSE mount instead of starting a second helper.
+    with patch.object(MountBanner, "signed_in"), patch("halyard.window.Gtk.FileDialog") as chooser:
+        main = HalyardWindow(app, client, _FallbackSettings())
+        main.set_default_size(360, 560)
+        main.present()
+        wait(lambda: main.account_logged_in)
+        try:
+            def activate(action):
+                main.lookup_action(action).activate(None)
+
+            with patch.object(main, "toast") as toast:
+                activate("share-file")
+                toast.assert_called_once_with("Connect Halyard Drive first.")
+                main._account_logged_in = False
+                activate("share-folder")
+                toast.assert_called_with("Sign in to share files and folders.")
+                chooser.assert_not_called()
+                main._account_logged_in = True
+
+            main._mount.open.set_visible(True)
+            menu = main._drive_menu
+            actions = [menu.get_item_attribute_value(i, "action", None).unpack()
+                       for i in range(menu.get_n_items())]
+            assert {"win.share-file", "win.share-folder"} <= set(actions)
+            picker = chooser.return_value
+            for action, method, path in (("share-file", "open", file),
+                                         ("share-folder", "select_folder", folder)):
+                activate(action)
+                assert picker.set_initial_folder.call_args.args[0].get_path() == str(root)
+                parent, cancel, callback = getattr(picker, method).call_args.args
+                assert parent is main and not cancel.is_cancelled()
+                getattr(picker, method + "_finish").return_value = Gio.File.new_for_path(str(path))
+                callback(picker, object())
+                wait(lambda: main._sharing and not main._sharing.busy)
+                dialog = main._sharing
+                assert dialog.target == _access(root, path, share=True)
+                assert any(isinstance(w, Adw.ActionRow) and w.get_title() == "No members or invitations"
+                           for w in descendants(dialog))
+                dialog.render(Sharing(None, tuple(SharePerson(email, "admin", "member")
+                                                  for email in ("a@example.org", "b@example.org"))))
+                titles = [w.get_title() for w in descendants(dialog) if isinstance(w, Adw.ActionRow)]
+                assert "You" not in titles and titles.count("a@example.org") == titles.count("b@example.org") == 1
+                wait(lambda: dialog.get_width() > 0)
+                assert dialog.get_width() <= main.get_width()
+                dialog.close()
+                wait(lambda: main._sharing is None)
+
+            with patch.object(Availability, "share") as lookup:
+                main.show_availability(file, "share")
+                _, ready = lookup.call_args.args
+                activate("share-file")
+                ready(_access(root, file, share=True))
+                assert main._sharing is None
+            _, cancel, callback = picker.open.call_args.args
+            main._mount.open.set_visible(False)
+            assert cancel.is_cancelled() and not menu.get_n_items()
+            main._mount.open.set_visible(True)
+            picker.open_finish.reset_mock()
+            callback(picker, object())
+            picker.open_finish.assert_not_called()
+            assert main._sharing is None
+        finally:
+            main.destroy()
+            client.stop()
+
+
+def check_sharing(path):
+    client = DaemonClient()
+    client.start()
+    wait(lambda: client.available)
+    quota = PairsView()
+    client.get_storage(quota.show_storage, messages.append)
+    wait(quota.usage.get_visible)
+    assert quota.usage.get_fraction() == 38 / 500
+    target = _access(root, path, share=True)
+    assert target["relative"] == str(path.relative_to(root))
+    dialog = SharingDialog(client, target)
+    dialog.present(window)
+
+    def widget(kind, title=None):
+        wait(lambda: not dialog.busy)
+        return next(w for w in descendants(dialog) if isinstance(w, kind)
+                    and (not title or w.get_title() == title))
+
+    def click(tip):
+        wait(lambda: not dialog.busy)
+        next(w for w in descendants(dialog) if isinstance(w, Gtk.Button)
+             and w.get_tooltip_text() == tip).emit("clicked")
+
+    widget(Adw.SwitchRow).set_active(True)
+    widget(Adw.PasswordEntryRow).set_text("test password")
+    click("Save password")
+    widget(Adw.EntryRow, "Expires at end of day (YYYY-MM-DD)").set_text("2099-12-31")
+    click("Save expiry")
+    assert widget(Adw.PasswordEntryRow).get_text() == "test password"
+    widget(Adw.EntryRow, "Email address").set_text("test@example.org")
+    click("Invite")
+    person = widget(Adw.ActionRow, "test@example.org")
+    next(w for w in descendants(person) if isinstance(w, Gtk.DropDown)).set_selected(1)
+    click("Remove password")
+    click("Remove expiry")
+    widget(Adw.SwitchRow).set_active(False)
+    assert widget(Adw.ActionRow, "test@example.org")
+    click("Remove access")
+    assert not widget(Adw.SwitchRow).get_active()
+    dialog.close()
+    wait(lambda: not window.get_visible_dialog())
+    client.stop()
 
 
 extension = None
@@ -178,6 +301,7 @@ with tempfile.TemporaryDirectory() as home:
         linked = root / "Work"
         assert os.getxattr(linked, "user.halyard.availability") == b"linked"
         check_files_extension(linked, "offline")
+        check_sharing(linked)
         for response in ("cancel", "confirm"):
             Availability(row).inspect(linked)
             wait(window.get_visible_dialog)
@@ -202,6 +326,11 @@ with tempfile.TemporaryDirectory() as home:
         os.setxattr(root, "user.halyard.rule", b"offline")
         assert os.getxattr(target, "user.halyard.availability") == b"offline"
         os.setxattr(folder, "user.halyard.rule", b"online")
+        check_sharing(target)
+        long_file = folder / ("a" * 200 + ".txt")
+        long_file.write_bytes(b"sample")
+        check_share_pickers(linked, long_file)
+        long_file.unlink()
         identity, status = _access(root, target)
         assert status == dict(rule="automatic", availability="online", linked=False)
         _access(root, target, identity, "offline")

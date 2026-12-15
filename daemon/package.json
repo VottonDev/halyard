@@ -1,6 +1,6 @@
 {
     "name": "halyard-daemon",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "description": "Sync engine for Halyard, an unofficial two-way sync client for Proton Drive",
     "license": "MIT",
     "private": true,
