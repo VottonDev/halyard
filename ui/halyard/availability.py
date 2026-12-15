@@ -20,7 +20,7 @@ STATES = {
 }
 
 
-def _access(root, path, identity=None, value=None, *, display=False):
+def _access(root, path, identity=None, value=None, *, display=False, share=False):
     # O_PATH does not open the file for reading, which would download it.
     # Keep the inode fixed if the file moves or the mount disappears.
     fd = os.open(path, os.O_PATH | os.O_NOFOLLOW)
@@ -32,6 +32,13 @@ def _access(root, path, identity=None, value=None, *, display=False):
                 or Path(os.readlink(handle)) != path or not path.is_relative_to(root)
                 or (identity and identity != current)):
             raise ValueError("Select the file or folder again in Halyard Drive.")
+        if share:
+            if root == path:
+                raise ValueError("Choose a file or folder inside Halyard Drive.")
+            target = json.loads(os.getxattr(handle, "user.halyard.share"))
+            if not target.get("token") or target.get("name") != path.name:
+                raise ValueError("Reconnect Halyard Drive and select the item again.")
+            return dict(target, relative=str(path.relative_to(root)))
         if value is not None:
             os.setxattr(handle, "user.halyard.rule", value.encode())
             return
@@ -73,6 +80,14 @@ class Availability:
 
         if self.mount is self.row.process and self.row.open.get_visible():
             threading.Thread(target=run, daemon=True).start()
+
+    def share(self, path, ready):
+        def read():
+            try:
+                return _access(self.row.path, path, share=True)
+            except OSError as error:
+                raise ValueError("Wait for the item to sync, then select it again.") from error
+        self._run(read, ready)
 
     def inspect(self, path, rule=None, expected=None):
         def ready(result):

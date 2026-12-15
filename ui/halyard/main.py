@@ -111,7 +111,7 @@ class HalyardApplication(Adw.Application):
         show_action = Gio.SimpleAction.new("show-window", None)
         show_action.connect("activate", lambda *_: self.activate())
         self.add_action(show_action)
-        for name, rule in (("availability", None), ("keep-offline", "offline"),
+        for name, rule in (("share", "share"), ("availability", None), ("keep-offline", "offline"),
                            ("free-space", "online"), ("use-folder-setting", "automatic")):
             action = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
             action.connect("activate", self._show_availability, rule)

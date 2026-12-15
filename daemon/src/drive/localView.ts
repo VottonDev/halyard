@@ -282,6 +282,25 @@ export class LocalView {
         return stats;
     }
 
+    /** A local overlay has an inode revision, not the revision that would be shared. */
+    async sharingRevision(req: Request): Promise<string> {
+        const ref = this.refs.get(req.uid);
+        if (!ref?.relative) return req.revision;
+        this.source(req.uid, req.parent, req.name, req.revision);
+        return this.directory(this.parent(ref), async dir => {
+            const stats = await this.current(ref, child(dir, req.name));
+            const base = this.db.getBaseEntry(ref.pair.id, ref.relative);
+            if (!base || base.remoteUid !== req.uid ||
+                (base.localInode !== null && base.localInode !== Number(stats.ino)) ||
+                (base.localDevice !== null && base.localDevice !== Number(stats.dev)) ||
+                (!ref.item.folder && (base.localMtime !== Number(stats.mtimeMs) ||
+                    base.localSize !== Number(stats.size) || !base.remoteRevisionUid))) {
+                throw new Error('Wait for this item to sync before sharing it.');
+            }
+            return base.remoteRevisionUid ?? '';
+        });
+    }
+
     private async copy(from: string, to: string, create: boolean, mode = 0o600): Promise<void> {
         const input = await fs.open(from, fileFlags | constants.O_RDONLY);
         try {

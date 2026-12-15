@@ -19,7 +19,7 @@ from gi.repository import Gio, GLib, GObject
 
 from .models import (
     VideoPreview, PhotoTrashResult, PhotoManagementResult,
-    Account,
+    Account, Storage, Sharing,
     Conflict,
     HistoryEntry,
     LoginState,
@@ -339,6 +339,15 @@ class DaemonClient(GObject.Object):
 
     def control_photo_download(self, job_id: str, action: str, on_ok: OkCallback, on_err: ErrCallback) -> None:
         self._call("ControlPhotoDownload", GLib.Variant("(ss)", [job_id, action]), on_ok=on_ok, on_err=on_err)
+
+    def get_storage(self, on_ok, on_err):
+        self._call("GetStorage", parse=Storage.from_json, on_ok=on_ok, on_err=on_err)
+
+    def sharing(self, target, change, on_ok, on_err):
+        request = dict(target, op="sharing", change=change)
+        self._call("MountOperation", GLib.Variant("(s)", (json.dumps(request),)),
+                   parse=Sharing.from_json, on_ok=on_ok, on_err=on_err,
+                   timeout_ms=SLOW_TIMEOUT_MS)
 
     def get_account(self, on_ok: OkCallback, on_err: ErrCallback) -> None:
         self._call("GetAccount", parse=Account.from_json,

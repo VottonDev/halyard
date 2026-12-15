@@ -1,6 +1,7 @@
 """Offline FUSE tests. No kernel mount, session bus or Drive account required."""
 
 import errno
+import json
 import importlib.util
 import os
 import tempfile
@@ -14,6 +15,23 @@ if importlib.util.find_spec("pyfuse3"):
 
 @unittest.skipUnless(importlib.util.find_spec("pyfuse3"), "requires pyfuse3")
 class MountTests(unittest.TestCase):
+    def test_share_selection_never_opens_content_or_exposes_the_file_token(self):
+        async def run():
+            service = AsyncMock(sharing_token="sharing", token="private")
+            drive = Drive(service, "root")
+            inode = drive.remember(MountItem("remote", "root", "doc", False, revision="v1"))
+            key = b"user.halyard.share"
+            self.assertEqual(json.loads(await drive.getxattr(inode, key, None)), dict(
+                token="sharing", uid="remote", parent="root", name="doc", revision="v1"))
+            local = drive.remember(MountItem("local:new", "root", "draft", False))
+            drive.files[inode] = WorkingFile("stage", "work", -1, dirty=True)
+            for pending in (local, inode, fuse.ROOT_INODE):
+                with self.assertRaises(fuse.FUSEError):
+                    await drive.getxattr(pending, key, None)
+            service.request.assert_not_called()
+
+        trio.run(run)
+
     def test_availability_changes_only_send_confirmed_intent(self):
         async def run():
             service = AsyncMock()

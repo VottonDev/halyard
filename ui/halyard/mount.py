@@ -178,6 +178,16 @@ class Drive(fuse.Operations):
 
     @operation
     async def getxattr(self, inode, name, ctx):
+        if name == b"user.halyard.share":
+            item = self.nodes[inode]
+            work = self.files.get(inode)
+            if (inode == fuse.ROOT_INODE or not item.uid or item.uid.startswith("local:")
+                    or (work and (work.dirty or work.removed or work.write_error))):
+                raise fuse.FUSEError(errno.EBUSY)
+            # Only the item identity and sharing-specific session identifier.
+            # Never expose the working-file token, link or password via FUSE.
+            return json.dumps(dict(token=self.service.sharing_token, uid=item.uid,
+                                   parent=item.parent, name=item.name, revision=item.revision)).encode()
         if name == b"user.halyard.badge":
             # Reuse the status supplied with the directory listing. Avoid one
             # daemon call per icon when Files opens a large directory.
@@ -483,6 +493,7 @@ async def serve():
     service = Service()
     start = await service.request("start")
     service.token = start["token"]
+    service.sharing_token = start.get("sharingToken", "")
     drive = Drive(service, start["root"])
 
     async def watch_parent():

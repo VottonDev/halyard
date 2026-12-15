@@ -176,10 +176,13 @@ class HalyardAvailability(GObject.GObject, Nautilus.InfoProvider, Nautilus.MenuP
         rule = state.get("rule")
         result = []
         for action, label, tip in (
+            ("share", "Share with Halyard…", "Manage links and invitations"),
             ("keep-offline", "Always Keep on This Device", "Download and keep a local copy"),
             ("free-space", "Free Up Space", "Keep this in Proton Drive and download it when needed"),
             ("availability", "Offline Settings…", "Check offline access or use the folder setting"),
         ):
+            if action == "share" and Path(name) == ROOT:
+                continue
             if (rule == "offline" and action == "keep-offline" or
                     state.get("availability") == "online" and action == "free-space"):
                 continue

@@ -209,3 +209,13 @@ test('an editor can replace an offline pin directly inside an online-only folder
     await view.rename({ ...rename, name: pinned.name, target: entry.uid, targetRevision: entry.revision });
     assert.equal(await fs.readFile(path.join(managed, 'pinned'), 'utf8'), 'edited');
 });
+
+test('sharing maps a synced local revision and rejects edits and pending uploads', async () => {
+    const entry = await localFile();
+    const base = db.getBaseEntry('pair', file.name)!;
+    db.setBaseEntry('pair', { ...base, localMtime: entry.mtime });
+    assert.equal(await view.sharingRevision(entry), 'r1');
+    await fs.writeFile(path.join(paired, file.name), 'new content');
+    await assert.rejects(view.sharingRevision(entry), /changed/);
+    await assert.rejects(view.sharingRevision(await localFile()), /sync/);
+});

@@ -63,6 +63,9 @@ VERSION = json.loads((Path(__file__).resolve().parents[2] / "daemon/package.json
 INTROSPECTION = f"""
 <node>
   <interface name="{INTERFACE}">
+    <method name="GetStorage">
+      <arg type="s" name="storage" direction="out"/>
+    </method>
     <method name="GetAccount">
       <arg type="s" name="account" direction="out"/>
     </method>
@@ -770,6 +773,8 @@ class MockDaemon:
                                     name=pair["remotePath"][1:], revision="")
             for pair in self.state.pairs if pair["remotePath"].count("/") == 1
         }
+        self.sharing_token = None
+        self.shares = {}
         self.mount_rules = {}
         self.mount_bytes = {}
         self.loop = GLib.MainLoop()
@@ -899,6 +904,11 @@ class MockDaemon:
 
     # -- account ---------------------------------------------------------
 
+    def _do_GetStorage(self, invocation):
+        if not self.state.logged_in:
+            raise ValueError("Sign in first.")
+        self._reply_json(invocation, dict(used=38_000_000_000, total=500_000_000_000, split=False))
+
     def _do_GetAccount(self, invocation) -> None:
         self._reply_json(invocation, self.state.account(), delay_ms=120)
 
@@ -959,6 +969,7 @@ class MockDaemon:
 
     def _do_Logout(self, invocation) -> None:
         self.mount_token = None
+        self.shares.clear()
         self.state.logged_in = False
         self.downloads.clear(); self.uploads.clear(); self.video_sessions.clear()
         self.trash_listings.clear(); self.trash_restores.clear()
@@ -1072,6 +1083,36 @@ class MockDaemon:
         return dict(rule=rule, availability="linked" if linked and effective == "offline"
                     else effective, linked=linked)
 
+    def _sharing(self, req):
+        uid = req["uid"]
+        item = self.mount_items[uid]
+        parts = []
+        while item:
+            parts.insert(0, item["name"])
+            item = self.mount_items.get(item["parent"])
+        if req["relative"] != "/".join(parts):
+            raise ValueError("Select the item again.")
+        state = self.shares.setdefault(uid, dict(people=[], link=None))
+        change = req["change"]
+        action = change["action"]
+        if action == "enable" and not state["link"]:
+            state["link"] = dict(url="https://example.invalid/share/#" + uuid.uuid4().hex,
+                                 password=None, expires=None, role="viewer")
+        elif action == "disable":
+            state["link"] = None
+        elif action in ("password", "expiry"):
+            state["link"]["password" if action == "password" else "expires"] = change["value"]
+        elif action in ("invite", "role", "remove"):
+            email = change["email"]
+            if "@" not in email:
+                raise ValueError("Enter one email address.")
+            state["people"] = [p for p in state["people"] if p["email"] != email]
+            if action != "remove":
+                state["people"].append(dict(email=email, role=change["role"], status="invited"))
+        elif action not in ("enable", "read"):
+            raise ValueError("Invalid sharing request.")
+        return state
+
     def _do_MountOperation(self, invocation, raw):
         req = json.loads(raw)
         op = req["op"]
@@ -1080,19 +1121,22 @@ class MockDaemon:
             raise ValueError("Sign in first.")
         if op == "start":
             self.mount_token = uuid.uuid4().hex
-            result = dict(token=self.mount_token, root="root", path=str(Path.home() / "Halyard Drive"))
-        elif not self.mount_token or req["token"] != self.mount_token:
+            self.sharing_token = uuid.uuid4().hex
+            result = dict(token=self.mount_token, sharingToken=self.sharing_token, root="root", path=str(Path.home() / "Halyard Drive"))
+        elif not self.mount_token or req["token"] != (self.sharing_token if op == "sharing" else self.mount_token):
             raise ValueError("Mount expired.")
         elif op == "stop":
             self.mount_token = None
         elif req.get("uid") not in (None, "", "root") and op in (
-            "stage", "save", "trash", "rename", "availability"
+            "stage", "save", "trash", "rename", "availability", "sharing"
         ) and (
             self.mount_items[req["uid"]]["parent"] != req.get("sourceParent", req.get("parent"))
             or self.mount_items[req["uid"]]["name"] != req.get("sourceName", req.get("name"))
             or self.mount_items[req["uid"]]["revision"] != req["revision"]
         ):
             raise ValueError("The item changed on Drive. Refresh the folder and try again.")
+        elif op == "sharing":
+            result = self._sharing(req)
         elif op in ("availability", "status"):
             uid = req["uid"]
             if op == "availability":

@@ -110,6 +110,28 @@ The icons and menu need `nautilus-python` on Arch or `python3-nautilus` on Debia
 Restart Files after installation. A manual installation without the extension provides
 **Scripts** → **Halyard** with the same commands.
 
+### Share a file or folder
+
+Connect **Halyard Drive**, then open Halyard’s main menu and choose **Share File…**
+or **Share Folder…**. Select one item inside **Halyard Drive**. You can also
+right-click the item in Files and select **Share with Halyard…**.
+For a synced computer folder, use its copy in Halyard Drive. Wait for new files
+and local edits to finish syncing first. You can share online-only files without
+downloading them.
+
+- Enable **Share by link** to create a view-only link. Set an optional password
+  or expiry date and select the check mark to save each change. Select **Copy link**
+  and send the password separately. Turning off the link leaves invitations intact.
+- Enter an email address, choose **Viewer** or **Editor**, then select **Invite**.
+  Under **Direct access**, change the role or remove a person. Anyone with access
+  through a parent folder or a separate link can still use that access.
+
+### Check storage
+
+Open **Folders** to see used, free and total space. **Account storage** includes
+other products on shared plans. **Drive storage** shows the separate Drive allowance
+on split plans. Use the refresh button to update the figures.
+
 ### Move files and use Trash
 
 You can create, edit, rename, move and delete items in GNOME Files.
@@ -289,6 +311,7 @@ rm -f ~/.config/systemd/user/halyard-daemon.service \
       ~/.local/share/nautilus-python/extensions/halyard-availability.py \
       "$HOME/.local/share/nautilus/scripts/Halyard/Always Keep on This Device" \
       "$HOME/.local/share/nautilus/scripts/Halyard/Free Up Space" \
+      "$HOME/.local/share/nautilus/scripts/Halyard/Share with Halyard" \
       "$HOME/.local/share/nautilus/scripts/Halyard/Offline Settings" \
       ~/.local/share/icons/hicolor/scalable/emblems/emblem-halyard-*.svg \
       ~/.local/share/icons/hicolor/scalable/apps/io.github.votton.Halyard.svg \

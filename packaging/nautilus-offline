@@ -9,7 +9,8 @@ from gi.repository import Gio, GLib
 if len(sys.argv) == 2:
     path = Path(sys.argv[1]).absolute()
     if path.is_relative_to(Path.home() / "Halyard Drive"):
-        action = {"Always Keep on This Device": "keep-offline",
+        action = {"Share with Halyard": "share",
+                  "Always Keep on This Device": "keep-offline",
                   "Free Up Space": "free-space"}.get(Path(sys.argv[0]).name, "availability")
         connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         connection.call_sync(

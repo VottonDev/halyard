@@ -91,12 +91,12 @@ if [ -d "$UI_DIR" ]; then
         "$UI_DIR"/halyard/data/icons/hicolor/scalable/emblems/*.svg
     if ! compgen -G '/usr/lib*/nautilus/extensions-4/libnautilus-python.so' >/dev/null &&
        ! compgen -G '/usr/lib/*/nautilus/extensions-4/libnautilus-python.so' >/dev/null; then
-        for action in "Always Keep on This Device" "Free Up Space" "Offline Settings"; do
+        for action in "Always Keep on This Device" "Free Up Space" "Offline Settings" "Share with Halyard"; do
             install -Dm755 "$REPO_ROOT/packaging/nautilus-offline" \
                 "$DATA_HOME/nautilus/scripts/Halyard/$action"
         done
     else
-        for action in "Always Keep on This Device" "Free Up Space" "Offline Settings"; do
+        for action in "Always Keep on This Device" "Free Up Space" "Offline Settings" "Share with Halyard"; do
             script="$DATA_HOME/nautilus/scripts/Halyard/$action"
             if cmp -s "$script" "$REPO_ROOT/packaging/nautilus-offline"; then
                 rm "$script"

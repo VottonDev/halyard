@@ -276,6 +276,13 @@ class PairsView(Gtk.Box):
 
         page = Adw.PreferencesPage(vexpand=True)
         self.append(page)
+        self.quota = Adw.PreferencesGroup(title="Account storage")
+        self.refresh_quota = Gtk.Button(icon_name="view-refresh-symbolic",
+                                        tooltip_text="Refresh storage usage", css_classes=["flat"])
+        self.quota.set_header_suffix(self.refresh_quota)
+        self.usage = Gtk.ProgressBar(visible=False)
+        self.quota.add(self.usage)
+        page.add(self.quota)
         self._group = Adw.PreferencesGroup(
             title="Synced folders",
             description="Changes sync both ways with Proton Drive.",
@@ -294,6 +301,17 @@ class PairsView(Gtk.Box):
         page.add(self._group)
 
     # -- rendering -------------------------------------------------------
+
+    def show_storage(self, storage=None, message="", *, loading=False):
+        self.refresh_quota.set_sensitive(not loading)
+        self.usage.set_visible(storage is not None)
+        self.usage.set_fraction(min(1, storage.used / storage.total) if storage else 0)
+        self.quota.set_title("Drive storage" if storage and storage.split else "Account storage")
+        if storage:
+            used, total = storage.used, storage.total
+            message = (f"{format_size(used)} used · {format_size(max(0, total - used))} free "
+                       f"of {format_size(total)}")
+        self.quota.set_description(message)
 
     def set_narrow(self, narrow):
         if narrow:

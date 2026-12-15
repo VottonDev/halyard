@@ -132,9 +132,9 @@ def integrations(target):
         yield dest, text.encode(), 0o644
     yield data / "nautilus-python/extensions/halyard-availability.py", (
         target / "halyard-availability.py").read_bytes(), 0o644
-    for action in ("Always Keep on This Device", "Free Up Space", "Offline Settings"):
+    for action in ("Always Keep on This Device", "Free Up Space", "Offline Settings", "Share with Halyard"):
         script = data / "nautilus/scripts/Halyard" / action
-        if script.is_file():
+        if script.is_file() or (action == "Share with Halyard" and (script.parent / "Offline Settings").is_file()):
             yield script, (target / "nautilus-offline").read_bytes(), 0o755
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         yield data / "doc/halyard" / name, (target / name).read_bytes(), 0o644
